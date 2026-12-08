@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nostr vanity key miner (WebGPU)</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Nostr vanity key miner</h1>
+  <p class="lead">WebGPUで、指定したパターンを含むNostrの鍵 (npub / nsec) を探します。鍵はこのブラウザの中だけで生成され、どこにも送信されません。</p>
+
+  <div id="unsupported" class="notice" hidden>このブラウザはWebGPUに対応していません。Chrome / Edge 113以降、Safari 26以降、Firefox 141以降 (Windows) などで開いてください。</div>
+
+  <form id="form">
+    <fieldset>
+      <legend>対象</legend>
+      <label><input type="radio" name="format" value="npub" checked> npub (bech32)</label>
+      <label><input type="radio" name="format" value="hex"> 公開鍵 (hex)</label>
+    </fieldset>
+
+    <div class="grid">
+      <label>前方一致<span class="hint" id="prefix-hint">npub1 の後</span>
+        <input id="prefix" autocomplete="off" spellcheck="false" placeholder="例: abc">
+      </label>
+      <label>後方一致<span class="hint">npubはチェックサム6文字を含む末尾</span>
+        <input id="suffix" autocomplete="off" spellcheck="false" placeholder="例: xyz">
+      </label>
+      <label>部分一致<span class="hint">どこかに含む</span>
+        <input id="contains" autocomplete="off" spellcheck="false" placeholder="例: nostr">
+      </label>
+    </div>
+    <p class="hint">複数指定した場合はすべてを満たす鍵を探します。npubに使える文字は <code>023456789acdefghjklmnpqrstuvwxyz</code> だけです (1, b, i, o は使えません)。</p>
+
+    <details>
+      <summary>詳細設定</summary>
+      <div class="grid">
+        <label>見つける件数 <input id="count" type="number" min="1" value="1"></label>
+        <label>GPUスレッド数 <input id="threads" type="number" min="64" step="64" value="65536"></label>
+        <label>バッチ幅 <input id="batch" type="number" min="1" max="512" value="32"></label>
+        <label>1回のGPU実行時間 (ms) <input id="target" type="number" min="16" value="200"></label>
+      </div>
+    </details>
+
+    <p id="estimate" class="hint"></p>
+    <p id="error" class="error" role="alert"></p>
+    <div class="buttons">
+      <button id="start" type="submit">探索開始</button>
+      <button id="stop" type="button" disabled>停止</button>
+    </div>
+  </form>
+
+  <section id="status" aria-live="polite"></section>
+  <section id="results"></section>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>
