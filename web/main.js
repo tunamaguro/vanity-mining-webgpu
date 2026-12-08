@@ -14,8 +14,8 @@ let running = false;
 // sooner when one dispatch runs long, so start with lighter settings there.
 const isMobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 const DEFAULTS = isMobile
-  ? { threads: 4096, batch: 16, target: 100 }
-  : { threads: 65536, batch: 32, target: 200 };
+  ? { threads: 4096, batch: 16, target: 100, lowMemory: true }
+  : { threads: 65536, batch: 32, target: 200, lowMemory: false };
 
 function readForm() {
   return {
@@ -28,6 +28,7 @@ function readForm() {
     threads: Math.max(64, parseInt($("threads").value, 10) || DEFAULTS.threads),
     batch: Math.min(512, Math.max(1, parseInt($("batch").value, 10) || DEFAULTS.batch)),
     target: Math.max(16, parseInt($("target").value, 10) || DEFAULTS.target),
+    lowMemory: $("low-memory").checked,
   };
 }
 
@@ -136,7 +137,7 @@ async function run() {
     let miner;
     try {
       statusEl.textContent = `${note}GPUを準備しています… (スレッド数 ${threads})`;
-      miner = await WebMiner.create(f.format, f.prefix, f.suffix, f.contains, threads, f.batch);
+      miner = await WebMiner.create(f.format, f.prefix, f.suffix, f.contains, threads, f.batch, f.lowMemory);
       statusEl.textContent = `${note}探索中… (スレッド数 ${threads})`;
       while (running && found < f.count) {
         const out = await miner.step(f.target);
@@ -199,6 +200,7 @@ async function main() {
   $("threads").value = DEFAULTS.threads;
   $("batch").value = DEFAULTS.batch;
   $("target").value = DEFAULTS.target;
+  $("low-memory").checked = DEFAULTS.lowMemory;
   await init();
   for (const id of ["prefix", "suffix", "contains"]) $(id).addEventListener("input", updateEstimate);
   form.elements.format.forEach((r) => r.addEventListener("change", updateEstimate));

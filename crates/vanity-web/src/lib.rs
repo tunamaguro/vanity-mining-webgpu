@@ -98,14 +98,22 @@ impl WebMiner {
         contains: Option<String>,
         threads: u32,
         batch: u32,
+        low_memory: bool,
     ) -> Result<WebMiner, JsError> {
         let pattern =
             build_pattern(&format, prefix, suffix, contains).map_err(|e| JsError::new(&e))?;
         let expected = pattern.expected_attempts();
         let description = pattern.describe();
-        let miner = Miner::new(pattern, MinerConfig { threads, batch })
-            .await
-            .map_err(js_error)?;
+        let miner = Miner::new(
+            pattern,
+            MinerConfig {
+                threads,
+                batch,
+                low_memory,
+            },
+        )
+        .await
+        .map_err(js_error)?;
         let adapter = miner.adapter_info().to_string();
         Ok(WebMiner {
             inner: Rc::new(RefCell::new(Inner {
