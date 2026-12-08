@@ -146,6 +146,7 @@ async function run() {
     }
   } catch (e) {
     errorEl.textContent = String(e.message ?? e);
+    console.error(e);
   } finally {
     miner.free();
     running = false;
@@ -154,10 +155,37 @@ async function run() {
   }
 }
 
+// Phones and tablets have much slower GPUs, and their drivers reset the GPU
+// sooner when one dispatch runs long, so start with lighter settings there.
+const isMobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+
+async function showAdapter() {
+  try {
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) {
+      $("unsupported").hidden = false;
+      $("unsupported").textContent = "WebGPUは存在しますが、GPUアダプタを取得できませんでした。この端末やブラウザではWebGPUが無効になっている可能性があります (Chromeなら chrome://gpu で確認できます)。";
+      return;
+    }
+    const i = adapter.info ?? {};
+    const name = [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(" ");
+    statusEl.textContent = `使用するGPU: ${name || "不明"}`;
+  } catch (e) {
+    statusEl.textContent = `GPUの確認に失敗しました: ${e.message ?? e}`;
+  }
+}
+
 async function main() {
   if (!navigator.gpu) {
     $("unsupported").hidden = false;
     startBtn.disabled = true;
+  } else {
+    showAdapter();
+  }
+  if (isMobile) {
+    $("threads").value = 4096;
+    $("batch").value = 16;
+    $("target").value = 100;
   }
   await init();
   for (const id of ["prefix", "suffix", "contains"]) $(id).addEventListener("input", updateEstimate);
