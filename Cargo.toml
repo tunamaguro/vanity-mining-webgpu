@@ -13,7 +13,12 @@ repository = "https://github.com/tunamaguro/vanity-mining-webgpu"
 [workspace.dependencies]
 vanity-core = { path = "crates/vanity-core" }
 wgpu = "31"
-k256 = { version = "0.14", default-features = false, features = ["arithmetic", "alloc", "precomputed-tables", "std"] }
+k256 = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "alloc",
+  "precomputed-tables",
+  "std",
+] }
 getrandom = "0.4"
 bytemuck = "1"
 futures-channel = "0.3"
