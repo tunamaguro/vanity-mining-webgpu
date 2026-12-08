@@ -48,6 +48,9 @@ struct Args {
     /// Target duration of one GPU dispatch in milliseconds
     #[arg(long, default_value_t = 250)]
     dispatch_ms: u64,
+    /// Run the GPU self test step by step instead of searching
+    #[arg(long)]
+    diagnose: bool,
     /// Print results as JSON lines
     #[arg(long)]
     json: bool,
@@ -68,6 +71,22 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+    if args.diagnose {
+        let steps = pollster::block_on(vanity_core::run_diagnostics(args.low_memory, |name| {
+            eprintln!("running: {name}")
+        }));
+        for s in &steps {
+            match &s.result {
+                Ok(()) => println!("ok    {}", s.name),
+                Err(e) => println!("FAIL  {}: {e}", s.name),
+            }
+        }
+        return if steps.iter().all(|s| s.result.is_ok()) {
+            Ok(())
+        } else {
+            Err("diagnostics failed".into())
+        };
+    }
     let format = match args.format {
         Format::Npub => KeyFormat::Npub,
         Format::Hex => KeyFormat::Hex,

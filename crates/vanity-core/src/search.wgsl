@@ -468,3 +468,55 @@ fn search(@builtin(global_invocation_id) gid: vec3<u32>) {
         state[base + 8u + i] = py[i];
     }
 }
+
+// ---------------------------------------------------------------------------
+// Diagnostics: run one building block at a time so a driver crash can be
+// pinned to it. Inputs/outputs live in `state`: [0] = mode, [8..16) = a,
+// [16..24) = b, results from [24].
+// ---------------------------------------------------------------------------
+
+fn diag_store(at: u32, v_in: Fe) {
+    var v = v_in;
+    for (var i = 0u; i < 8u; i++) { state[at + i] = v[i]; }
+}
+
+@compute @workgroup_size(1)
+fn diag() {
+    let mode = state[0];
+    let a = load_fe(8u);
+    let b = load_fe(16u);
+    switch mode {
+        case 0u: {
+            state[24] = 0x12345678u;
+        }
+        case 1u: {
+            let r = mul32(a[0], b[0]);
+            state[24] = r.x;
+            state[25] = r.y;
+        }
+        case 2u: {
+            diag_store(24u, fe_add(a, b));
+            diag_store(32u, fe_sub(a, b));
+        }
+        case 3u: {
+            diag_store(24u, fe_mul(a, b));
+        }
+        case 4u: {
+            diag_store(24u, fe_inv(a));
+        }
+        case 5u: {
+            // All 58 npub characters of a (data + checksum).
+            var x = a;
+            var chk = params[P_CHK_INIT];
+            for (var i = 0u; i < 52u; i++) { chk = polymod_step(chk, char_at(&x, i, 0u)); }
+            for (var i = 0u; i < 6u; i++) { chk = polymod_step(chk, 0u); }
+            chk ^= 1u;
+            for (var i = 0u; i < 58u; i++) { state[24u + i] = full_char(&x, i, 0u, 52u, chk); }
+        }
+        case 6u: {
+            state[24] = select(0u, 1u, matches(a));
+            record(1u, 2u, -3, 2u);
+        }
+        default: {}
+    }
+}

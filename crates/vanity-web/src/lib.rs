@@ -171,6 +171,30 @@ impl WebMiner {
     }
 }
 
+/// Run the GPU self test step by step. `on_step(name)` is called before each
+/// step. Resolves to `[{ name, ok, error }]`, stopping after the first failure.
+#[wasm_bindgen(js_name = runDiagnostics)]
+pub async fn run_diagnostics(
+    low_memory: bool,
+    on_step: js_sys::Function,
+) -> Result<JsValue, JsValue> {
+    let steps = vanity_core::run_diagnostics(low_memory, |name| {
+        let _ = on_step.call1(&JsValue::NULL, &JsValue::from_str(name));
+    })
+    .await;
+    let arr = js_sys::Array::new();
+    for s in steps {
+        let obj = js_sys::Object::new();
+        set(&obj, "name", &s.name.into())?;
+        set(&obj, "ok", &JsValue::from_bool(s.result.is_ok()))?;
+        if let Err(e) = &s.result {
+            set(&obj, "error", &e.as_str().into())?;
+        }
+        arr.push(&obj);
+    }
+    Ok(arr.into())
+}
+
 fn set(obj: &js_sys::Object, key: &str, value: &JsValue) -> Result<(), JsValue> {
     js_sys::Reflect::set(obj, &JsValue::from_str(key), value).map(|_| ())
 }

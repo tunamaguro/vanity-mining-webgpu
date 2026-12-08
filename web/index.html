@@ -52,6 +52,13 @@
     </div>
   </form>
 
+  <details id="diag-box">
+    <summary>うまく動かないとき (GPU診断)</summary>
+    <p class="hint">探索に使う計算を1つずつGPUで実行し、CPUの結果と比べます。どこで失敗したかを報告してもらえると原因を調べられます。途中でGPUが落ちることがあります。</p>
+    <button id="diag" type="button">診断を実行</button>
+    <pre id="diag-out"></pre>
+  </details>
+
   <section id="status" aria-live="polite"></section>
   <section id="results"></section>
 </main>

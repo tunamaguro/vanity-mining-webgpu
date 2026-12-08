@@ -1,4 +1,4 @@
-import init, { WebMiner, validatePattern, expectedAttempts } from "./pkg/vanity_web.js";
+import init, { WebMiner, validatePattern, expectedAttempts, runDiagnostics } from "./pkg/vanity_web.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("form");
@@ -190,6 +190,28 @@ async function showAdapter() {
   }
 }
 
+async function diagnose() {
+  const btn = $("diag");
+  const out = $("diag-out");
+  btn.disabled = true;
+  startBtn.disabled = true;
+  const lowMemory = $("low-memory").checked;
+  const lines = [`省メモリモード: ${lowMemory ? "オン" : "オフ"}`, navigator.userAgent];
+  out.textContent = lines.join("\n");
+  try {
+    const steps = await runDiagnostics(lowMemory, (name) => {
+      out.textContent = [...lines, `実行中: ${name}`].join("\n");
+    });
+    for (const s of steps) lines.push(s.ok ? `OK    ${s.name}` : `NG    ${s.name}: ${s.error}`);
+    if (steps.every((s) => s.ok)) lines.push("すべて成功しました。");
+  } catch (e) {
+    lines.push(`診断を実行できませんでした: ${e.message ?? e}`);
+  }
+  out.textContent = lines.join("\n");
+  btn.disabled = false;
+  startBtn.disabled = !navigator.gpu;
+}
+
 async function main() {
   if (!navigator.gpu) {
     $("unsupported").hidden = false;
@@ -206,6 +228,7 @@ async function main() {
   form.elements.format.forEach((r) => r.addEventListener("change", updateEstimate));
   form.addEventListener("submit", (e) => { e.preventDefault(); if (!running) run(); });
   stopBtn.addEventListener("click", () => { running = false; });
+  $("diag").addEventListener("click", () => { if (!running) diagnose(); });
   updateEstimate();
 }
 

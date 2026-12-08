@@ -101,3 +101,20 @@ fn npub_contains() {
 fn hex_prefix_and_suffix() {
     run(Pattern::new(KeyFormat::Hex, Some("a"), Some("0"), None).unwrap());
 }
+
+#[test]
+fn diagnostics_pass() {
+    for low_memory in [false, true] {
+        let steps = pollster::block_on(vanity_core::run_diagnostics(low_memory, |_| {}));
+        if let Some(Err(e)) = steps.first().map(|s| s.result.clone())
+            && e.contains("no WebGPU adapter")
+        {
+            eprintln!("skipping GPU test: {e}");
+            return;
+        }
+        for s in &steps {
+            assert!(s.result.is_ok(), "{}: {:?}", s.name, s.result);
+        }
+        assert_eq!(steps.len(), 8);
+    }
+}

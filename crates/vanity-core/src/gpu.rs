@@ -120,49 +120,7 @@ impl Miner {
         }
         let config = MinerConfig { threads, ..config };
 
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| MinerError::NoAdapter(e.to_string()))?;
-        let info = adapter.get_info();
-        let name = if info.name.is_empty() {
-            "WebGPU"
-        } else {
-            info.name.as_str()
-        };
-        let adapter_info = format!("{name} ({:?})", info.backend);
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("vanity"),
-                required_limits: wgpu::Limits::downlevel_defaults()
-                    .using_resolution(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| MinerError::Device(e.to_string()))?;
-
-        // Mobile drivers in particular may reset the GPU when a dispatch runs
-        // too long; remember why so step() can report it instead of hanging.
-        let gpu_error = Arc::new(Mutex::new(None::<String>));
-        {
-            let lost = gpu_error.clone();
-            device.set_device_lost_callback(move |reason, msg| {
-                if let Ok(mut e) = lost.lock() {
-                    e.get_or_insert(format!("GPU device lost ({reason:?}): {msg}"));
-                }
-            });
-            let uncaptured = gpu_error.clone();
-            device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
-                if let Ok(mut e) = uncaptured.lock() {
-                    e.get_or_insert(format!("GPU error: {err}"));
-                }
-            }));
-        }
+        let (device, queue, adapter_info, gpu_error) = open_device().await?;
         let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
@@ -387,31 +345,97 @@ impl Miner {
     }
 
     async fn read_staging(&self) -> Result<Vec<u32>, MinerError> {
-        let slice = self.staging_buf.slice(..);
-        let (tx, rx) = futures_channel::oneshot::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| MinerError::Readback(e.to_string()))?;
-        rx.await
-            .map_err(|e| MinerError::Readback(e.to_string()))?
-            .map_err(|e| MinerError::Readback(e.to_string()))?;
-        let words = {
-            let view = slice
-                .get_mapped_range()
-                .map_err(|e| MinerError::Readback(e.to_string()))?;
-            bytemuck::cast_slice::<u8, u32>(&view).to_vec()
-        };
-        self.staging_buf.unmap();
-        Ok(words)
+        read_words(&self.device, &self.staging_buf).await
     }
 }
 
+/// Request the adapter and device, with callbacks that record a device loss
+/// or uncaptured error into the returned slot.
+pub(crate) async fn open_device() -> Result<
+    (
+        wgpu::Device,
+        wgpu::Queue,
+        String,
+        Arc<Mutex<Option<String>>>,
+    ),
+    MinerError,
+> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| MinerError::NoAdapter(e.to_string()))?;
+    let info = adapter.get_info();
+    let name = if info.name.is_empty() {
+        "WebGPU"
+    } else {
+        info.name.as_str()
+    };
+    let adapter_info = format!("{name} ({:?})", info.backend);
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("vanity"),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| MinerError::Device(e.to_string()))?;
+
+    // Mobile drivers in particular may reset the GPU when a dispatch runs
+    // too long; remember why so callers can report it instead of hanging.
+    let gpu_error = Arc::new(Mutex::new(None::<String>));
+    {
+        let lost = gpu_error.clone();
+        device.set_device_lost_callback(move |reason, msg| {
+            if let Ok(mut e) = lost.lock() {
+                e.get_or_insert(format!("GPU device lost ({reason:?}): {msg}"));
+            }
+        });
+        let uncaptured = gpu_error.clone();
+        device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
+            if let Ok(mut e) = uncaptured.lock() {
+                e.get_or_insert(format!("GPU error: {err}"));
+            }
+        }));
+    }
+    Ok((device, queue, adapter_info, gpu_error))
+}
+
+/// Map a MAP_READ buffer and copy it out as u32 words.
+pub(crate) async fn read_words(
+    device: &wgpu::Device,
+    buf: &wgpu::Buffer,
+) -> Result<Vec<u32>, MinerError> {
+    let slice = buf.slice(..);
+    let (tx, rx) = futures_channel::oneshot::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| MinerError::Readback(e.to_string()))?;
+    #[cfg(target_arch = "wasm32")]
+    let _ = device;
+    rx.await
+        .map_err(|e| MinerError::Readback(e.to_string()))?
+        .map_err(|e| MinerError::Readback(e.to_string()))?;
+    let words = {
+        let view = slice
+            .get_mapped_range()
+            .map_err(|e| MinerError::Readback(e.to_string()))?;
+        bytemuck::cast_slice::<u8, u32>(&view).to_vec()
+    };
+    buf.unmap();
+    Ok(words)
+}
+
 /// The WGSL with constants filled in and the unused `acc` variant removed.
-fn shader_source(config: &MinerConfig) -> String {
+pub(crate) fn shader_source(config: &MinerConfig) -> String {
     let drop = if config.low_memory {
         "//@private"
     } else {
@@ -452,7 +476,7 @@ fn build_table(batch: u32) -> Vec<u32> {
     words
 }
 
-fn build_params(pattern: &Pattern, threads: u32) -> Vec<u32> {
+pub(crate) fn build_params(pattern: &Pattern, threads: u32) -> Vec<u32> {
     let mut p = vec![0u32; PARAMS_WORDS];
     p[0] = threads;
     p[1] = 1;
