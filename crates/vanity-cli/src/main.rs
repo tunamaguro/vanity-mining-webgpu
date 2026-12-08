@@ -42,6 +42,9 @@ struct Args {
     /// Points on each side of a batch inversion (larger = faster, more GPU memory per thread)
     #[arg(long, default_value_t = MinerConfig::default().batch)]
     batch: u32,
+    /// Keep GPU scratch data in a buffer instead of registers (for weak or mobile GPUs)
+    #[arg(long)]
+    low_memory: bool,
     /// Target duration of one GPU dispatch in milliseconds
     #[arg(long, default_value_t = 250)]
     dispatch_ms: u64,
@@ -78,6 +81,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let config = MinerConfig {
         threads: args.threads,
         batch: args.batch,
+        low_memory: args.low_memory,
     };
     let mut miner = pollster::block_on(Miner::new(pattern.clone(), config))?;
     let expected = pattern.expected_attempts();

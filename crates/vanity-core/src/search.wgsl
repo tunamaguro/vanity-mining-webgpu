@@ -33,9 +33,34 @@ struct Results {
 }
 
 @group(0) @binding(0) var<storage, read_write> state: array<u32>;
-@group(0) @binding(1) var<storage, read> table: array<u32>;
+// Params (words 0..TABLE_BASE) followed by the point table. One buffer so the
+// shader stays within 4 storage buffers (the downlevel / mobile limit).
 @group(0) @binding(2) var<storage, read> params: array<u32>;
+const TABLE_BASE: u32 = 200u;
 @group(0) @binding(3) var<storage, read_write> results: Results;
+
+// Batch-inversion prefix products. By default they live in a per-invocation
+// array; in "low memory" mode they go to a storage buffer instead, which
+// keeps register / private memory use small on mobile GPUs.
+//@private
+var<private> acc_priv: array<Fe, BATCH + 1u>;
+fn acc_set(thread: u32, j: u32, v: Fe) { acc_priv[j] = v; }
+fn acc_get(thread: u32, j: u32) -> Fe { return acc_priv[j]; }
+//@end
+//@storage
+@group(0) @binding(1) var<storage, read_write> scratch: array<u32>;
+fn acc_set(thread: u32, j: u32, v_in: Fe) {
+    var v = v_in;
+    let base = (j * params[P_THREADS] + thread) * 8u;
+    for (var i = 0u; i < 8u; i++) { scratch[base + i] = v[i]; }
+}
+fn acc_get(thread: u32, j: u32) -> Fe {
+    var r: Fe;
+    let base = (j * params[P_THREADS] + thread) * 8u;
+    for (var i = 0u; i < 8u; i++) { r[i] = scratch[base + i]; }
+    return r;
+}
+//@end
 
 const FE_P: Fe = Fe(0xFFFFFC2Fu, 0xFFFFFFFEu, 0xFFFFFFFFu, 0xFFFFFFFFu,
                     0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
@@ -310,34 +335,33 @@ fn matches(x_in: Fe) -> bool {
     }
     if (params[P_NEED_FULL] == 0u) { return true; }
 
-    var s: array<u32, 64>;
-    var chk = params[P_CHK_INIT];
-    for (var i = 0u; i < data_len; i++) {
-        let v = char_at(&x, i, format);
-        s[i] = v;
-        chk = polymod_step(chk, v);
-    }
+    // The checksum (npub only) is the one part not readable from x directly.
+    // Characters are recomputed on demand instead of being kept in a local
+    // array: large private arrays are what some mobile GPU compilers choke on.
+    var chk = 0u;
     if (format == 0u) {
+        chk = params[P_CHK_INIT];
+        for (var i = 0u; i < data_len; i++) {
+            chk = polymod_step(chk, char_at(&x, i, format));
+        }
         for (var i = 0u; i < 6u; i++) { chk = polymod_step(chk, 0u); }
         chk ^= 1u;
-        for (var i = 0u; i < 6u; i++) {
-            s[52u + i] = (chk >> (5u * (5u - i))) & 31u;
-        }
     }
 
     for (var i = quick; i < prefix_len; i++) {
-        if (s[i] != params[P_PREFIX + i]) { return false; }
+        if (full_char(&x, i, format, data_len, chk) != params[P_PREFIX + i]) { return false; }
     }
     let suffix_len = params[P_SUFFIX_LEN];
     for (var i = 0u; i < suffix_len; i++) {
-        if (s[total_len - suffix_len + i] != params[P_SUFFIX + i]) { return false; }
+        let c = full_char(&x, total_len - suffix_len + i, format, data_len, chk);
+        if (c != params[P_SUFFIX + i]) { return false; }
     }
     let contains_len = params[P_CONTAINS_LEN];
     if (contains_len == 0u) { return true; }
     for (var start = 0u; start + contains_len <= total_len; start++) {
         var ok = true;
         for (var i = 0u; i < contains_len; i++) {
-            if (s[start + i] != params[P_CONTAINS + i]) {
+            if (full_char(&x, start + i, format, data_len, chk) != params[P_CONTAINS + i]) {
                 ok = false;
                 break;
             }
@@ -345,6 +369,12 @@ fn matches(x_in: Fe) -> bool {
         if (ok) { return true; }
     }
     return false;
+}
+
+// Character `i` of the whole string: key bits, then (npub) the checksum.
+fn full_char(x: ptr<function, Fe>, i: u32, format: u32, data_len: u32, chk: u32) -> u32 {
+    if (i < data_len) { return char_at(x, i, format); }
+    return (chk >> (5u * (5u - (i - data_len)))) & 31u;
 }
 
 fn record(thread: u32, iter: u32, offset: i32, endo: u32) {
@@ -374,7 +404,7 @@ fn load_fe(buf_index: u32) -> Fe {
 
 fn table_fe(index: u32) -> Fe {
     var r: Fe;
-    for (var i = 0u; i < 8u; i++) { r[i] = table[index + i]; }
+    for (var i = 0u; i < 8u; i++) { r[i] = params[TABLE_BASE + index + i]; }
     return r;
 }
 
@@ -392,7 +422,6 @@ fn search(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // acc[j] = prod_{k<=j} (G_k.x - P.x); table entry j < BATCH is (j+1)*G,
     // entry BATCH is (2*BATCH+1)*G used to move to the next center.
-    var acc: array<Fe, BATCH + 1u>;
     let iters = params[P_ITERS];
     for (var it = 0u; it < iters; it++) {
         check_x(px, thread, it, 0);
@@ -400,7 +429,7 @@ fn search(@builtin(global_invocation_id) gid: vec3<u32>) {
         var run = FE_ONE;
         for (var j = 0u; j <= BATCH; j++) {
             run = fe_mul(run, fe_sub(table_fe(j * 16u), px));
-            acc[j] = run;
+            acc_set(thread, j, run);
         }
         var inv = fe_inv(run);
 
@@ -413,7 +442,7 @@ fn search(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dx = fe_sub(gx, px);
             var inv_j = inv;
             if (j > 0u) {
-                inv_j = fe_mul(inv, acc[j - 1u]);
+                inv_j = fe_mul(inv, acc_get(thread, j - 1u));
                 inv = fe_mul(inv, dx);
             }
             let sum_x = fe_add(px, gx);
