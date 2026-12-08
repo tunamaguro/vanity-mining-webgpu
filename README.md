@@ -41,7 +41,8 @@ cargo install wasm-bindgen-cli --version <Cargo.lock の wasm-bindgen と同じ�
 python3 -m http.server -d web 8080   # http://localhost:8080 を WebGPU 対応ブラウザで開く
 ```
 
-`web/` 以下は静的ファイルだけなので、そのまま GitHub Pages などに置けます。鍵はブラウザ内でのみ生成され、外部には送信されません。
+Nix では `nix build .#web` で、そのまま配信できるサイト一式が `result/` にできます。
+`main` への push で `.github/workflows/pages.yml` が同じものを GitHub Pages にデプロイします (リポジトリの Settings → Pages で Source を「GitHub Actions」にしておく必要があります)。鍵はブラウザ内でのみ生成され、外部には送信されません。
 
 ## 仕組み
 
