@@ -1,0 +1,15 @@
+[package]
+name = "vanity-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nostr-vanity"
+path = "src/main.rs"
+
+[dependencies]
+vanity-core.workspace = true
+clap.workspace = true
+pollster.workspace = true

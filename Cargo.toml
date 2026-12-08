@@ -1,10 +1,36 @@
-[package]
-name = "nix-rust-crane"
+[workspace]
+resolver = "3"
+members = ["crates/vanity-core", "crates/vanity-cli", "crates/vanity-web"]
+# The web crate only builds for wasm32; keep native `cargo build/test/clippy` on the rest.
+default-members = ["crates/vanity-core", "crates/vanity-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/tunamaguro/vanity-mining-webgpu"
 
-[dependencies]
+[workspace.dependencies]
+vanity-core = { path = "crates/vanity-core" }
+wgpu = "31"
+k256 = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "alloc",
+  "precomputed-tables",
+  "std",
+] }
+getrandom = "0.4"
+bytemuck = "1"
+futures-channel = "0.3"
+clap = { version = "4", features = ["derive"] }
+pollster = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+lto = "thin"
 
 [profile.flamegraph]
 inherits = "release"

@@ -4,7 +4,8 @@
     { pkgs, ... }:
     let
       mkPackage = import ../toolchain.nix { inherit inputs; };
-      app = mkPackage pkgs;
+      app = mkPackage ../build.nix pkgs;
+      web = mkPackage ../web.nix pkgs;
       release = app.override {
         profile = "release";
         dontStrip = false;
@@ -18,7 +19,7 @@
     {
       packages = {
         default = debug;
-        inherit debug release;
+        inherit debug release web;
       };
     };
 }
