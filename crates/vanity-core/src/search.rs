@@ -2,8 +2,13 @@
 //!
 //! Keys are walked in lanes. With a random base key k, thread i owns the lane
 //! k + i·2^64, k + i·2^64 + 1, k + i·2^64 + 2, ... One key further along a lane is one G further
-//! along its public keys, so the GPU steps with a single point addition instead of computing
-//! k·G for every key. Lanes are 2^64 keys apart, so they never run into each other.
+//! along its public keys, so the GPU steps with point additions instead of computing k·G for
+//! every key. Lanes are 2^64 keys apart, so they never run into each other.
+//!
+//! A lane moves on in rounds of `batch` keys: from its point P, a round computes P + G, ...,
+//! P + batch·G from a table of j·G and shares one field inversion between all of them
+//! (Montgomery's trick, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
+//! `32 · batch` bytes of private memory per thread.
 //!
 //! The CPU computes each lane's first public key once, with k256. After that the points live on
 //! the GPU, and every [`Search::advance`] moves all lanes on by the same number of keys, so a
@@ -43,6 +48,12 @@ pub const WORKGROUP_SIZE: u32 = 64;
 /// The most lanes one search can have. Their points take 64 bytes each, and this many fill the
 /// 128 MiB that every device can bind as one storage buffer.
 pub const MAX_THREADS: u32 = 1 << 21;
+
+/// Keys per lane and round when the caller does not choose: see [`Search::with_batch`].
+pub const DEFAULT_BATCH: u32 = 32;
+
+/// The largest batch [`Search::with_batch`] accepts.
+pub const MAX_BATCH: u32 = 1024;
 
 /// The most matches one [`Search::advance`] can report. More than that are counted in
 /// [`Batch::dropped`] but lost.
@@ -112,9 +123,11 @@ pub struct Search {
     hits: wgpu::Buffer,
     hits_readback: wgpu::Buffer,
     conditions: wgpu::Buffer,
+    table: wgpu::Buffer,
     patterns: Patterns,
     base: Scalar,
     threads: u32,
+    batch: u32,
     position: u64,
 }
 
@@ -138,9 +151,30 @@ impl Search {
     /// If `threads` is 0 or above [`MAX_THREADS`], or if a lane would start at key 0 (mod n),
     /// whose public key is the point at infinity. A random base never does that in practice.
     pub async fn new(gpu: &Gpu, patterns: Patterns, base: Scalar, threads: u32) -> Result<Self> {
+        Self::with_batch(gpu, patterns, base, threads, DEFAULT_BATCH).await
+    }
+
+    /// Like [`Search::new`], with `batch` keys per lane and round. Each thread keeps `batch`
+    /// field elements (32 bytes each) in private memory, so devices with little memory want a
+    /// small batch; 1 works everywhere but pays a whole inversion for every key.
+    ///
+    /// # Panics
+    ///
+    /// As [`Search::new`], and if `batch` is 0 or above [`MAX_BATCH`].
+    pub async fn with_batch(
+        gpu: &Gpu,
+        patterns: Patterns,
+        base: Scalar,
+        threads: u32,
+        batch: u32,
+    ) -> Result<Self> {
         assert!(
             (1..=MAX_THREADS).contains(&threads),
             "a search needs 1 to {MAX_THREADS} lanes, not {threads}"
+        );
+        assert!(
+            (1..=MAX_BATCH).contains(&batch),
+            "a batch must be 1 to {MAX_BATCH} keys, not {batch}"
         );
         let Gpu { device, queue, .. } = gpu;
 
@@ -160,6 +194,11 @@ impl Search {
         let conditions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("conditions"),
             contents: &to_bytes(&patterns.to_gpu_words()),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("table"),
+            contents: &to_bytes(table_points(batch).as_flattened()),
             usage: wgpu::BufferUsages::STORAGE,
         });
         // The count, then HIT_CAPACITY hits.
@@ -197,9 +236,10 @@ impl Search {
                 layout_entry(1, wgpu::BufferBindingType::Uniform),
                 layout_entry(2, storage(true)),
                 layout_entry(3, storage(false)),
+                layout_entry(4, storage(true)),
             ],
         });
-        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &conditions, &hits]
+        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &conditions, &hits, &table]
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -212,7 +252,7 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout).await?;
+        let pipeline = create_pipeline(device, &bind_group_layout, batch).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -224,9 +264,11 @@ impl Search {
             hits,
             hits_readback,
             conditions,
+            table,
             patterns,
             base,
             threads,
+            batch,
             position: 0,
         })
     }
@@ -247,6 +289,7 @@ impl Search {
             &self.points,
             &self.params,
             &self.conditions,
+            &self.table,
             &self.hits,
             &self.hits_readback,
         ]
@@ -255,9 +298,14 @@ impl Search {
         .sum()
     }
 
-    /// How many keys one [`Search::advance`]`(steps)` checks against the patterns.
-    pub fn keys_per_advance(&self, steps: u32) -> u64 {
-        u64::from(self.threads) * u64::from(steps)
+    /// Keys per lane and round.
+    pub fn batch(&self) -> u32 {
+        self.batch
+    }
+
+    /// How many keys one [`Search::advance`]`(rounds)` checks against the patterns.
+    pub fn keys_per_advance(&self, rounds: u32) -> u64 {
+        u64::from(self.threads) * u64::from(rounds) * u64::from(self.batch)
     }
 
     pub fn patterns(&self) -> &Patterns {
@@ -294,16 +342,22 @@ impl Search {
         self.position = 0;
     }
 
-    /// Moves every lane on by `steps` keys, waits for the GPU, and returns the keys on the way
-    /// that matched, after checking each of them on the CPU.
+    /// Moves every lane on by `rounds` rounds of [`Search::batch`] keys, waits for the GPU, and
+    /// returns the keys on the way that matched, after checking each of them on the CPU.
     ///
-    /// The time this takes grows with `threads × steps`. Keep it well under a second or two:
-    /// operating systems reset a GPU that stays busy for too long.
-    pub async fn advance(&mut self, steps: u32) -> Result<Batch> {
+    /// The time this takes grows with [`Search::keys_per_advance`]. Keep it well under a second
+    /// or two: operating systems reset a GPU that stays busy for too long.
+    ///
+    /// # Panics
+    ///
+    /// If one lane would move on by 2^32 keys or more in this call.
+    pub async fn advance(&mut self, rounds: u32) -> Result<Batch> {
         let start = self.position;
+        let steps = u32::try_from(u64::from(rounds) * u64::from(self.batch))
+            .expect("fewer than 2^32 keys per lane in one dispatch");
         // Queued writes land before the next submit, so the dispatch sees both.
         self.queue
-            .write_buffer(&self.params, 0, &steps.to_le_bytes());
+            .write_buffer(&self.params, 0, &rounds.to_le_bytes());
         self.queue.write_buffer(&self.hits, 0, &0u32.to_le_bytes());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -369,8 +423,11 @@ impl Search {
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
+    batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
+    let constants = format!("const BATCH: u32 = {batch}u;\n");
     let source = [
+        constants.as_str(),
         shader::U256,
         shader::FIELD,
         shader::POINT,
@@ -491,6 +548,22 @@ fn start_points(base: &Scalar, threads: u32) -> Vec<PointWords> {
             point_words(point)
                 .unwrap_or_else(|| panic!("lane {lane} starts at key 0, the point at infinity"))
         })
+        .collect()
+}
+
+/// j·G for j = 1..=batch, the points a round adds to a lane's point.
+fn table_points(batch: u32) -> Vec<PointWords> {
+    let mut projective = Vec::with_capacity(batch as usize);
+    let mut point = ProjectivePoint::GENERATOR;
+    for _ in 0..batch {
+        projective.push(point);
+        point += ProjectivePoint::GENERATOR;
+    }
+    let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
+    ProjectivePoint::batch_normalize(&projective, &mut affine);
+    affine
+        .iter()
+        .map(|point| point_words(point).expect("j·G is not infinity for j < n"))
         .collect()
 }
 

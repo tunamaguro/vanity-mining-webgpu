@@ -233,7 +233,7 @@ async function search() {
       const started = performance.now();
       const key = await searcher.advance(steps);
       const took = performance.now() - started;
-      progress.keys += options.threads * steps;
+      progress.keys += searcher.keysPerAdvance(steps);
 
       // Only one key per base: keys from the same base are related, so the other matches of
       // this dispatch are thrown away and the search starts over from a new random base.

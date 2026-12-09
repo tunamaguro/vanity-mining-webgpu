@@ -10,22 +10,28 @@ use k256::ProjectivePoint;
 use num_bigint::BigUint;
 use vanity_core::nip19::{self, ALPHABET};
 use vanity_core::pattern::Patterns;
-use vanity_core::search::{Batch, HIT_CAPACITY, Search};
+use vanity_core::search::{Batch, DEFAULT_BATCH, HIT_CAPACITY, Search};
 
 /// Not a multiple of the workgroup size, so the last workgroup has threads without a lane.
 const THREADS: u32 = 100;
+
+/// Batch sizes the tests try: one key per inversion, an odd one, and the default.
+const BATCHES: [u32; 3] = [1, 5, DEFAULT_BATCH];
 
 #[test]
 fn walk() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    for base in bases() {
-        let mut search = new_search(gpu, &patterns(&["prefix:q"]), &base);
-        check_lanes(&search, &base);
-        for steps in [0, 1, 7, 24] {
-            advance(&mut search, steps);
+    for batch in BATCHES {
+        for base in bases() {
+            let mut search = new_search(gpu, &patterns(&["prefix:q"]), &base, batch);
             check_lanes(&search, &base);
+            for rounds in [0, 1, 3, 2] {
+                advance(&mut search, rounds);
+                assert_eq!(search.position() % u64::from(batch), 0);
+                check_lanes(&search, &base);
+            }
         }
     }
 }
@@ -36,13 +42,20 @@ fn hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    // Easy enough that 100 lanes × 16 keys give dozens of matches for every group.
+    for (batch, rounds) in [(1, [5, 11]), (5, [1, 2]), (DEFAULT_BATCH, [1, 0])] {
+        check_hits(gpu, batch, rounds);
+    }
+}
+
+/// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher.
+fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
+    // Easy enough that 100 lanes × 15 keys give dozens of matches for every group.
     let patterns = patterns(&["prefix:q", "suffix:p,contains:z", "contains:x9"]);
     let base = &bases()[0];
-    let mut search = new_search(gpu, &patterns, base);
+    let mut search = new_search(gpu, &patterns, base, batch_size);
     let mut found = Vec::new();
-    for steps in [5, 11] {
-        let batch = advance(&mut search, steps);
+    for rounds in rounds {
+        let batch = advance(&mut search, rounds);
         assert_eq!(batch.dropped, 0, "no dispatch should overflow here");
         found.extend(batch.found);
     }
@@ -70,7 +83,7 @@ fn hits() {
             .take(10)
             .collect();
         panic!(
-            "hits: expected {} matches, got {}\n  \
+            "hits with batch {batch_size}: expected {} matches, got {}\n  \
              missing (lane, step, group): {missing:?}\n  \
              extra   (lane, step, group): {extra:?}",
             expected.len(),
@@ -101,12 +114,12 @@ fn too_many_hits() {
         .map(|&c| format!("prefix:{}", c as char))
         .collect();
     let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-    let mut search = new_search(gpu, &patterns(&groups), &bases()[0]);
+    let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
 
-    let steps = 24;
-    let batch = advance(&mut search, steps);
+    let rounds = 4;
+    let batch = advance(&mut search, rounds);
     assert_eq!(batch.found.len() as u32, HIT_CAPACITY);
-    assert_eq!(batch.dropped, THREADS * steps - HIT_CAPACITY);
+    assert_eq!(batch.dropped, THREADS * rounds * 6 - HIT_CAPACITY);
     for f in &batch.found {
         let first = f.npub().as_bytes()[nip19::NPUB_PREFIX.len()];
         assert_eq!(ALPHABET[f.group], first, "group of {f:?}");
@@ -120,7 +133,7 @@ fn restart() {
         return;
     };
     let [first, second] = bases();
-    let mut search = new_search(gpu, &patterns(&["prefix:q"]), &first);
+    let mut search = new_search(gpu, &patterns(&["prefix:q"]), &first, 3);
     advance(&mut search, 3);
     search.restart(scalar(&second));
     assert_eq!(search.position(), 0);
@@ -180,13 +193,24 @@ fn patterns(groups: &[&str]) -> Patterns {
     Patterns::new(groups).unwrap()
 }
 
-fn new_search(gpu: &vanity_core::gpu::Gpu, patterns: &Patterns, base: &BigUint) -> Search {
-    pollster::block_on(Search::new(gpu, patterns.clone(), scalar(base), THREADS))
-        .unwrap_or_else(|e| panic!("{e:?}"))
+fn new_search(
+    gpu: &vanity_core::gpu::Gpu,
+    patterns: &Patterns,
+    base: &BigUint,
+    batch: u32,
+) -> Search {
+    pollster::block_on(Search::with_batch(
+        gpu,
+        patterns.clone(),
+        scalar(base),
+        THREADS,
+        batch,
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-fn advance(search: &mut Search, steps: u32) -> Batch {
-    pollster::block_on(search.advance(steps)).unwrap_or_else(|e| panic!("{e:?}"))
+fn advance(search: &mut Search, rounds: u32) -> Batch {
+    pollster::block_on(search.advance(rounds)).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 /// k + lane·2^64 + step (mod n).

@@ -3,7 +3,7 @@
 //! ```sh
 //! WGPU_ADAPTER_NAME=nvidia cargo run --release -p vanity-core --example bench -- \
 //!     --threads 65536 --pattern prefix:zzzzzzzz --seconds 5 --repeat 3
-//! WGPU_ADAPTER_NAME=intel cargo run --release -p vanity-core --example bench -- --sweep
+//! WGPU_ADAPTER_NAME=intel cargo run --release -p vanity-core --example bench -- --sweep --batch 32
 //! ```
 //!
 //! The base key is fixed, so every run walks the same keys. Each measurement first scales the
@@ -11,8 +11,8 @@
 //! keys over `--seconds` of wall-clock time, including the readback after every dispatch. The
 //! median of `--repeat` measurements is printed.
 //!
-//! `--sweep` measures thread counts 2^12, 2^13, ... until a single key per lane takes longer
-//! than 0.5 s or the rate drops clearly below the best so far, so that implementations are
+//! `--sweep` measures thread counts 2^12, 2^13, ... until a single round takes longer than
+//! 0.5 s or the rate drops clearly below the best so far, so that implementations are
 //! compared at their own best thread count, not at one fixed number.
 
 use std::time::{Duration, Instant};
@@ -21,15 +21,17 @@ use k256::Scalar;
 use k256::elliptic_curve::PrimeField;
 use vanity_core::gpu::Gpu;
 use vanity_core::pattern::Patterns;
-use vanity_core::search::{MAX_THREADS, Search};
+use vanity_core::search::{DEFAULT_BATCH, MAX_THREADS, Search};
 
 struct Options {
     threads: Vec<u32>,
+    batch: u32,
     sweep: bool,
     patterns: Vec<String>,
     seconds: f64,
     repeat: usize,
     dispatch: Duration,
+    max_round: Duration,
 }
 
 fn main() {
@@ -52,13 +54,19 @@ fn main() {
         let mut best = (0, 0.0);
         let mut threads = 1 << 12;
         while threads <= MAX_THREADS {
-            let Some(rate) = measure(&gpu, &patterns, threads, &options) else {
+            let Some((rate, round)) = measure(&gpu, &patterns, threads, &options) else {
                 break;
             };
             if rate > best.1 {
                 best = (threads, rate);
             }
             if rate < best.1 * 0.85 {
+                break;
+            }
+            // Twice the threads take about twice as long per round; do not even try a round
+            // that would come near the GPU timeout.
+            if round * 2 > options.max_round {
+                println!("threads {}: one round would take about {:?}, stopping", threads * 2, round * 2);
                 break;
             }
             threads *= 2;
@@ -71,24 +79,38 @@ fn main() {
     }
 }
 
-/// The median keys/s over `options.repeat` runs, or `None` when one key per lane already takes
-/// too long at this thread count.
-fn measure(gpu: &Gpu, patterns: &Patterns, threads: u32, options: &Options) -> Option<f64> {
-    let mut search =
-        pollster::block_on(Search::new(gpu, patterns.clone(), base(), threads)).expect("search");
+/// The median keys/s over `options.repeat` runs and the time of one round, or `None` when one
+/// round already takes too long at this thread count.
+fn measure(
+    gpu: &Gpu,
+    patterns: &Patterns,
+    threads: u32,
+    options: &Options,
+) -> Option<(f64, Duration)> {
+    let mut search = pollster::block_on(Search::with_batch(
+        gpu,
+        patterns.clone(),
+        base(),
+        threads,
+        options.batch,
+    ))
+    .expect("search");
 
-    // The first dispatch compiles nothing (the pipeline is built in Search::new), but drivers
-    // may still do work on first use; run one and use it to bound the dispatch time.
+    // Drivers may finish compiling the pipeline on its first uses (the Intel iGPU takes a few
+    // dispatches to reach full speed), so the first dispatches are not timed. The second one bounds the dispatch time: a single round must stay well clear of the
+    // operating system's GPU timeout.
+    for _ in 0..3 {
+        advance(&mut search, 1);
+    }
     let started = Instant::now();
     advance(&mut search, 1);
-    advance(&mut search, 1);
-    let one = started.elapsed() / 2;
-    if one > Duration::from_millis(500) {
-        println!("threads {threads}: one key per lane takes {one:?}, stopping");
+    let one = started.elapsed();
+    if one > options.max_round {
+        println!("threads {threads}: one round takes {one:?}, stopping");
         return None;
     }
 
-    // Scale the keys per lane towards the target dispatch time.
+    // Scale the rounds per dispatch towards the target dispatch time.
     let mut steps = 1u32;
     for _ in 0..12 {
         let started = Instant::now();
@@ -115,12 +137,13 @@ fn measure(gpu: &Gpu, patterns: &Patterns, threads: u32, options: &Options) -> O
     let median = rates[rates.len() / 2];
     let list: Vec<String> = rates.iter().map(|r| format!("{:.3}", r / 1e6)).collect();
     println!(
-        "threads {threads:>8} steps {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB",
+        "threads {threads:>8} batch {:>4} rounds {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB",
+        options.batch,
         median / 1e6,
         list.join(", "),
         search.buffer_bytes() as f64 / (1 << 20) as f64,
     );
-    Some(median)
+    Some((median, one))
 }
 
 /// Runs one dispatch and returns how many keys it checked.
@@ -142,21 +165,27 @@ fn base() -> Scalar {
 fn parse() -> Options {
     let mut options = Options {
         threads: Vec::new(),
+        batch: DEFAULT_BATCH,
         sweep: false,
         patterns: Vec::new(),
         seconds: 5.0,
         repeat: 3,
         dispatch: Duration::from_millis(250),
+        max_round: Duration::from_millis(500),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
         match arg.as_str() {
             "--threads" => options.threads.push(value().parse().expect("a number")),
+            "--batch" => options.batch = value().parse().expect("a number"),
             "--sweep" => options.sweep = true,
             "--pattern" => options.patterns.push(value()),
             "--seconds" => options.seconds = value().parse().expect("a number"),
             "--repeat" => options.repeat = value().parse().expect("a number"),
+            "--max-round-ms" => {
+                options.max_round = Duration::from_millis(value().parse().expect("a number"));
+            }
             "--dispatch-ms" => {
                 options.dispatch = Duration::from_millis(value().parse().expect("a number"));
             }

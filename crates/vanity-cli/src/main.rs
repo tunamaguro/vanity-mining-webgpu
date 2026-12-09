@@ -16,7 +16,7 @@ use vanity_core::search::{Found, MAX_THREADS, Search};
 /// on Windows, which also applies under WSL2).
 const TARGET_DISPATCH: Duration = Duration::from_millis(200);
 
-/// Upper limit for the keys per lane in one dispatch, whatever the timing says.
+/// Upper limit for the rounds per dispatch, whatever the timing says.
 const MAX_STEPS: u32 = 1 << 16;
 
 /// How often the progress line is redrawn.
@@ -206,7 +206,7 @@ async fn run(args: &Args) -> Result<()> {
         let started = Instant::now();
         let batch = search.advance(steps).await?;
         let took = started.elapsed();
-        progress.keys += u64::from(args.threads) * u64::from(steps);
+        progress.keys += search.keys_per_advance(steps);
 
         // Only one key per base: keys from the same base are related (see Search::reseed), so
         // the other matches of this batch are thrown away and the search starts over.

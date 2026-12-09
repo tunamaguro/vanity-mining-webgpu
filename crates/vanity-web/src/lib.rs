@@ -135,11 +135,17 @@ impl Searcher {
         Ok(Searcher(search))
     }
 
-    /// Moves every lane on by `steps` keys. Resolves to the first key found on the way, or to
+    /// How many keys one `advance(rounds)` checks.
+    #[wasm_bindgen(js_name = keysPerAdvance)]
+    pub fn keys_per_advance(&self, rounds: u32) -> f64 {
+        self.0.keys_per_advance(rounds) as f64
+    }
+
+    /// Moves every lane on by `rounds` rounds of keys. Resolves to the first key found on the way, or to
     /// `undefined`. Keys from one base are related, so take at most one and then
     /// [`restart`](Self::restart) with a new base.
-    pub async fn advance(&mut self, steps: u32) -> Result<Option<Key>, JsError> {
-        let batch = self.0.advance(steps).await.map_err(js_error)?;
+    pub async fn advance(&mut self, rounds: u32) -> Result<Option<Key>, JsError> {
+        let batch = self.0.advance(rounds).await.map_err(js_error)?;
         Ok(batch.found.into_iter().next().map(|found| {
             let pattern = self.0.patterns().groups()[found.group].to_string();
             Key { found, pattern }
