@@ -60,15 +60,15 @@ fn test_inv(@builtin(global_invocation_id) id: vec3<u32>) {
     store_result(i, fe_to_u256(fe_inv(a[i])));
 }
 
-// out[i * 8] is fe_neg_sum_top_word, out[i * 8 + 1] the top word of -a - b.
+// out[i * 8] and out[i * 8 + 1] are fe_beta_top_words (the rest is 0).
 @compute @workgroup_size(64)
-fn test_neg_sum_top_word(@builtin(global_invocation_id) id: vec3<u32>) {
+fn test_beta_top_words(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&a) {
         return;
     }
-    let top = fe_to_u256(fe_sub(Fe(), fe_add(a[i], b[i])))[7];
-    store_result(i, U256(fe_neg_sum_top_word(a[i], b[i]), top, 0u, 0u, 0u, 0u, 0u, 0u));
+    let tops = fe_beta_top_words(a[i]);
+    store_result(i, U256(tops.x, tops.y, 0u, 0u, 0u, 0u, 0u, 0u));
 }
 
 // out[i * 8] is fe_top_word, out[i * 8 + 1] the top word of fe_to_u256 (the rest is 0).

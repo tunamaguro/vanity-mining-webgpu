@@ -156,53 +156,82 @@ fn limbs_top_word() {
     }
 }
 
-/// fe_neg_sum_top_word(a, b) is the top word of -a - b or 1 below it, on the CPU (over the
-/// pairs of limb_pairs, which include every limb at its bound) and on the GPU.
+/// fe_beta_top_words(a) gives, for BETA * a and BETA^2 * a, the top word of the canonical value
+/// or 1 below it, like fe_top_word. Checked on the CPU (with the same arithmetic) for the cases
+/// of limb_pairs, which include every limb at its bound, 20000 more random limbs, and values
+/// whose BETA multiples sit right at, just below and just above a change of top word, in exact
+/// limbs and with multiples of p added; then the GPU against the CPU.
 #[test]
-fn limbs_neg_sum_top_word() {
-    let (a, b) = limb_pairs();
+fn limbs_beta_top_words() {
+    let bounds = fieldgen::limb_bounds();
+    let plan = fieldgen::beta_top(&bounds);
     let p = big(&P);
-    let offset = fieldgen::neg_sum_offset(&fieldgen::limb_bounds());
-    let estimate = |x: &Limbs, y: &Limbs| -> u32 {
-        let limb = |k: usize| offset[k] as u32 - x[k] - y[k];
-        (limb(17) >> 3)
-            .wrapping_add(limb(18) << 10)
-            .wrapping_add(limb(19) << 23)
-    };
-    let expected: Vec<u32> = a
-        .iter()
-        .zip(&b)
-        .map(|(x, y)| limbs::<8>(&((&p * 2u8 - value(x) % &p - value(y) % &p) % &p))[7])
-        .collect();
-    let mut seen = [false; 2];
-    for ((x, y), &top) in a.iter().zip(&b).zip(&expected) {
-        let gap = top.wrapping_sub(estimate(x, y)) as usize;
-        assert!(
-            gap < 2,
-            "fe_neg_sum_top_word is {gap} below for {x:?}, {y:?}"
-        );
-        seen[gap] = true;
+    let beta = fieldgen::beta();
+    // x = t * BETA^-m = t * BETA^(3 - m) has BETA^m * x = t.
+    let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
+    let (mut cases, _) = limb_pairs();
+    let mut rng = SplitMix64(0x11b7);
+    let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
+    for _ in 0..20000 {
+        cases.push(std::array::from_fn(|k| {
+            (rng.next() % (bounds[k] + 1)) as u32
+        }));
     }
-    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
+    let mut targets = vec![BigUint::ZERO, BigUint::from(1u8), &p - 1u8];
+    for i in 0..300u64 {
+        let top = match i {
+            0 => 0,
+            1 => 0xffff_ffff,
+            _ => rng.next() & 0xffff_ffff,
+        };
+        let edge: BigUint = BigUint::from(top) << 224;
+        for t in [&edge + &p - 1u8, edge.clone(), &edge + 1u8] {
+            targets.push(t % &p);
+        }
+    }
+    for t in &targets {
+        for m in 1..3 {
+            let x = t * &powers[3 - m] % &p;
+            for multiple in [0u8, 1, 7] {
+                let fe = fe_from(&(&x + &p * multiple));
+                assert!(fe.iter().zip(&at_bound).all(|(l, b)| l <= b));
+                cases.push(fe);
+            }
+        }
+    }
+    let mut seen = [[false; 2]; 2];
+    for x in &cases {
+        let estimate = plan.estimate(x);
+        for m in 1..3 {
+            let canonical = &powers[m] * value(x) % &p;
+            let top = limbs::<8>(&canonical)[7];
+            let gap = top.wrapping_sub(estimate[m - 1]) as usize;
+            assert!(
+                gap < 2,
+                "the estimate for BETA^{m} * x is {gap} below for {x:?}"
+            );
+            seen[m - 1][gap] = true;
+        }
+    }
+    assert_eq!(seen, [[true; 2]; 2], "the cases should hit both gaps");
     let Some(gpu) = common::gpu() else {
         return;
     };
-    let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
+    let words: Vec<u32> = cases.iter().flat_map(fe_words).collect();
     let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
     let got = common::run(
         gpu,
         &source,
-        "test_neg_sum_top_word",
-        &[&words(&a), &words(&b)],
-        a.len() * 8,
-        a.len() as u32,
+        "test_beta_top_words",
+        &[&words, &words],
+        cases.len() * 8,
+        cases.len() as u32,
     );
-    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-        assert_eq!(got[i * 8 + 1], expected[i], "fe_to_u256 for {x:?}, {y:?}");
+    for (i, x) in cases.iter().enumerate() {
         assert_eq!(
-            got[i * 8],
-            estimate(x, y),
-            "fe_neg_sum_top_word for {x:?}, {y:?}"
+            [got[i * 8], got[i * 8 + 1]],
+            plan.estimate(x),
+            "fe_beta_top_words for {x:?}"
         );
     }
 }

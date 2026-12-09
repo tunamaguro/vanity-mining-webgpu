@@ -38,21 +38,30 @@ fn walk() {
 }
 
 /// Every matching key is reported, with the right position, group and keys, across dispatches.
+/// The first patterns say nothing about the top word, so every key goes to the matcher; with
+/// prefixes alone, the kernel rules keys out from the top words first (fe_top_word and
+/// fe_beta_top_words).
 #[test]
 fn hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    for (batch, rounds) in [(1, [5, 11]), (5, [1, 2]), (DEFAULT_BATCH, [1, 0])] {
-        check_hits(gpu, batch, rounds);
+    // Easy enough that 100 lanes give dozens of matches, and few enough that one dispatch
+    // never has more than HIT_CAPACITY.
+    let groups: [&[&str]; 2] = [
+        &["prefix:q", "suffix:p,contains:z", "contains:x9"],
+        &["prefix:q", "prefix:7z"],
+    ];
+    for groups in groups {
+        for (batch, rounds) in [(1, [5, 11]), (5, [1, 2]), (DEFAULT_BATCH, [1, 0])] {
+            check_hits(gpu, groups, batch, rounds);
+        }
     }
 }
 
 /// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher.
-fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
-    // Easy enough that 100 lanes give dozens of matches for every group, and few enough that
-    // one dispatch never has more than HIT_CAPACITY.
-    let patterns = patterns(&["prefix:q", "suffix:p,contains:z", "contains:x9"]);
+fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rounds: [u32; 2]) {
+    let patterns = patterns(groups);
     let base = &bases()[0];
     let mut search = new_search(gpu, &patterns, base, batch_size);
     let mut found = Vec::new();
@@ -98,7 +107,7 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
             .take(10)
             .collect();
         panic!(
-            "hits with batch {batch_size}: expected {} matches, got {}\n  \
+            "hits for {groups:?} with batch {batch_size}: expected {} matches, got {}\n  \
              missing (lane, step, power, group): {missing:?}\n  \
              extra   (lane, step, power, group): {extra:?}",
             expected.len(),
