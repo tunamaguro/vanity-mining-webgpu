@@ -111,6 +111,7 @@ pub struct Search {
     params: wgpu::Buffer,
     hits: wgpu::Buffer,
     hits_readback: wgpu::Buffer,
+    conditions: wgpu::Buffer,
     patterns: Patterns,
     base: Scalar,
     threads: u32,
@@ -222,6 +223,7 @@ impl Search {
             params,
             hits,
             hits_readback,
+            conditions,
             patterns,
             base,
             threads,
@@ -237,6 +239,25 @@ impl Search {
     /// How many keys every lane has moved on by since the start.
     pub fn position(&self) -> u64 {
         self.position
+    }
+
+    /// The bytes of GPU memory this search's buffers take.
+    pub fn buffer_bytes(&self) -> u64 {
+        [
+            &self.points,
+            &self.params,
+            &self.conditions,
+            &self.hits,
+            &self.hits_readback,
+        ]
+        .iter()
+        .map(|buffer| buffer.size())
+        .sum()
+    }
+
+    /// How many keys one [`Search::advance`]`(steps)` checks against the patterns.
+    pub fn keys_per_advance(&self, steps: u32) -> u64 {
+        u64::from(self.threads) * u64::from(steps)
     }
 
     pub fn patterns(&self) -> &Patterns {

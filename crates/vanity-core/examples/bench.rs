@@ -1,0 +1,173 @@
+//! Measures how many keys per second the GPU search checks.
+//!
+//! ```sh
+//! WGPU_ADAPTER_NAME=nvidia cargo run --release -p vanity-core --example bench -- \
+//!     --threads 65536 --pattern prefix:zzzzzzzz --seconds 5 --repeat 3
+//! WGPU_ADAPTER_NAME=intel cargo run --release -p vanity-core --example bench -- --sweep
+//! ```
+//!
+//! The base key is fixed, so every run walks the same keys. Each measurement first scales the
+//! keys per lane until one dispatch takes about `--dispatch-ms` (like the CLI does), then counts
+//! keys over `--seconds` of wall-clock time, including the readback after every dispatch. The
+//! median of `--repeat` measurements is printed.
+//!
+//! `--sweep` measures thread counts 2^12, 2^13, ... until a single key per lane takes longer
+//! than 0.5 s or the rate drops clearly below the best so far, so that implementations are
+//! compared at their own best thread count, not at one fixed number.
+
+use std::time::{Duration, Instant};
+
+use k256::Scalar;
+use k256::elliptic_curve::PrimeField;
+use vanity_core::gpu::Gpu;
+use vanity_core::pattern::Patterns;
+use vanity_core::search::{MAX_THREADS, Search};
+
+struct Options {
+    threads: Vec<u32>,
+    sweep: bool,
+    patterns: Vec<String>,
+    seconds: f64,
+    repeat: usize,
+    dispatch: Duration,
+}
+
+fn main() {
+    let options = parse();
+    let gpu = pollster::block_on(Gpu::new()).expect("a GPU");
+    let info = gpu.adapter.get_info();
+    println!("# adapter: {} ({:?}, {} {})", info.name, info.backend, info.driver, info.driver_info);
+
+    let patterns: Patterns = {
+        let groups = options
+            .patterns
+            .iter()
+            .map(|group| group.parse().expect("a valid pattern group"))
+            .collect();
+        Patterns::new(groups).expect("valid patterns")
+    };
+    println!("# patterns: {patterns}");
+
+    if options.sweep {
+        let mut best = (0, 0.0);
+        let mut threads = 1 << 12;
+        while threads <= MAX_THREADS {
+            let Some(rate) = measure(&gpu, &patterns, threads, &options) else {
+                break;
+            };
+            if rate > best.1 {
+                best = (threads, rate);
+            }
+            if rate < best.1 * 0.85 {
+                break;
+            }
+            threads *= 2;
+        }
+        println!("best: threads {} {:.3} Mkeys/s", best.0, best.1 / 1e6);
+    } else {
+        for &threads in &options.threads {
+            measure(&gpu, &patterns, threads, &options);
+        }
+    }
+}
+
+/// The median keys/s over `options.repeat` runs, or `None` when one key per lane already takes
+/// too long at this thread count.
+fn measure(gpu: &Gpu, patterns: &Patterns, threads: u32, options: &Options) -> Option<f64> {
+    let mut search =
+        pollster::block_on(Search::new(gpu, patterns.clone(), base(), threads)).expect("search");
+
+    // The first dispatch compiles nothing (the pipeline is built in Search::new), but drivers
+    // may still do work on first use; run one and use it to bound the dispatch time.
+    let started = Instant::now();
+    advance(&mut search, 1);
+    advance(&mut search, 1);
+    let one = started.elapsed() / 2;
+    if one > Duration::from_millis(500) {
+        println!("threads {threads}: one key per lane takes {one:?}, stopping");
+        return None;
+    }
+
+    // Scale the keys per lane towards the target dispatch time.
+    let mut steps = 1u32;
+    for _ in 0..12 {
+        let started = Instant::now();
+        advance(&mut search, steps);
+        let took = started.elapsed();
+        let ratio = options.dispatch.as_secs_f64() / took.as_secs_f64().max(1e-6);
+        let next = ((f64::from(steps) * ratio.clamp(0.25, 4.0)) as u32).clamp(1, 1 << 20);
+        if (0.9..1.1).contains(&ratio) {
+            break;
+        }
+        steps = next;
+    }
+
+    let mut rates = Vec::new();
+    for _ in 0..options.repeat {
+        let mut keys = 0u64;
+        let started = Instant::now();
+        while started.elapsed().as_secs_f64() < options.seconds {
+            keys += advance(&mut search, steps);
+        }
+        rates.push(keys as f64 / started.elapsed().as_secs_f64());
+    }
+    rates.sort_by(f64::total_cmp);
+    let median = rates[rates.len() / 2];
+    let list: Vec<String> = rates.iter().map(|r| format!("{:.3}", r / 1e6)).collect();
+    println!(
+        "threads {threads:>8} steps {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB",
+        median / 1e6,
+        list.join(", "),
+        search.buffer_bytes() as f64 / (1 << 20) as f64,
+    );
+    Some(median)
+}
+
+/// Runs one dispatch and returns how many keys it checked.
+fn advance(search: &mut Search, steps: u32) -> u64 {
+    let batch = pollster::block_on(search.advance(steps)).expect("dispatch");
+    assert!(batch.found.is_empty(), "the bench patterns should not match: {batch:?}");
+    search.keys_per_advance(steps)
+}
+
+/// A fixed base key, so every run walks the same keys.
+fn base() -> Scalar {
+    let mut bytes = [0u8; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = (i as u8).wrapping_mul(37).wrapping_add(11);
+    }
+    Scalar::from_repr(bytes.into()).expect("below n")
+}
+
+fn parse() -> Options {
+    let mut options = Options {
+        threads: Vec::new(),
+        sweep: false,
+        patterns: Vec::new(),
+        seconds: 5.0,
+        repeat: 3,
+        dispatch: Duration::from_millis(250),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
+        match arg.as_str() {
+            "--threads" => options.threads.push(value().parse().expect("a number")),
+            "--sweep" => options.sweep = true,
+            "--pattern" => options.patterns.push(value()),
+            "--seconds" => options.seconds = value().parse().expect("a number"),
+            "--repeat" => options.repeat = value().parse().expect("a number"),
+            "--dispatch-ms" => {
+                options.dispatch = Duration::from_millis(value().parse().expect("a number"));
+            }
+            other => panic!("unknown argument {other}"),
+        }
+    }
+    if options.threads.is_empty() {
+        options.threads.push(65536);
+    }
+    if options.patterns.is_empty() {
+        options.patterns.push("prefix:zzzzzzzz".to_string());
+    }
+    options
+}
