@@ -4,6 +4,9 @@
 # Added by cargo
 /target
 
+# wasm-bindgen output when trying the web front end by hand (see README)
+/crates/vanity-web/www/pkg
+
 # Nix
 /result
 /result-*

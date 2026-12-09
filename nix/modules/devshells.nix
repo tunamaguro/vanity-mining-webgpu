@@ -21,6 +21,8 @@
             pkgs.cargo-flamegraph
             naga-cli
             pkgs.wgsl-analyzer
+            # For trying the web front end without a full `nix build .#web`.
+            config.packages.web.passthru.wasmBindgenCli
           ]
           ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             pkgs.vulkan-tools # vulkaninfo

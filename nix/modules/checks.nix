@@ -19,6 +19,20 @@
     {
       checks = {
         build = config.packages.default;
+        web = config.packages.web;
+
+        clippy-web =
+          let
+            inherit (config.packages.web.passthru) webArgs cargoArtifacts;
+          in
+          craneLib.cargoClippy (
+            webArgs
+            // {
+              inherit cargoArtifacts;
+              pname = "vanity-web-clippy";
+              cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            }
+          );
 
         clippy = craneLib.cargoClippy (
           checkArgs

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nostr vanity keys</title>
+    <meta
+      name="description"
+      content="Find a Nostr key whose npub contains the text you choose, on your own GPU with WebGPU."
+    />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Nostr vanity keys</h1>
+        <p>
+          Finds a Nostr key whose npub contains the text you choose, using your GPU through
+          WebGPU. Keys are made in this browser and never leave it.
+        </p>
+      </header>
+
+      <p id="unsupported" class="notice error" hidden>
+        This browser does not support WebGPU, which the search needs. Recent versions of
+        Chrome, Edge and Safari have it; in other browsers it may have to be turned on first.
+      </p>
+
+      <section aria-labelledby="patterns-heading">
+        <h2 id="patterns-heading">Patterns</h2>
+        <p class="hint">
+          Patterns look at the 58 characters after <code>npub1</code>, which only ever uses
+          <code>qpzry9x8gf2tvdw0s3jn54khce6mua7l</code> (no 1, b, i or o). A key matches when
+          every condition of a group holds; any one group is enough.
+        </p>
+        <div id="groups"></div>
+        <button type="button" id="add-group">+ Add group (or)</button>
+        <p id="estimate" class="estimate" aria-live="polite"></p>
+      </section>
+
+      <section aria-labelledby="options-heading">
+        <h2 id="options-heading">Options</h2>
+        <div class="options">
+          <label>
+            Output
+            <select id="format">
+              <option value="npub">npub and nsec</option>
+              <option value="hex">hex public and secret key</option>
+            </select>
+          </label>
+          <label>
+            Keys to find
+            <input id="count" type="number" min="1" step="1" value="1" />
+          </label>
+        </div>
+        <details>
+          <summary>Advanced</summary>
+          <label>
+            GPU threads
+            <input id="threads" type="number" min="1" step="1" value="65536" />
+          </label>
+          <p class="hint">
+            Each thread walks its own run of keys. A large GPU needs many to stay busy (an RTX
+            4080 levels off around 65536); a small one is fine with fewer.
+          </p>
+        </details>
+      </section>
+
+      <div class="actions">
+        <button type="button" id="start" class="primary" disabled>Start</button>
+        <button type="button" id="stop" hidden>Stop</button>
+      </div>
+      <p id="adapter" class="hint"></p>
+      <p id="status" aria-live="polite"></p>
+      <p id="progress" class="progress"></p>
+
+      <section id="results-section" aria-labelledby="results-heading" hidden>
+        <h2 id="results-heading">Keys</h2>
+        <p class="hint">
+          Copy the secret key somewhere safe before leaving the page; it is not stored anywhere.
+          Anyone who has it controls the account.
+        </p>
+        <ol id="results"></ol>
+      </section>
+
+      <footer>
+        <p>
+          Every key comes from its own fresh random starting point, drawn with
+          <code>crypto.getRandomValues</code>, and is checked again on the CPU before it is
+          shown.
+          <a href="https://github.com/tunamaguro/vanity-mining-webgpu">Source code</a>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

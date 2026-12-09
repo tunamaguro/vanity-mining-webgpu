@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/vanity-core", "crates/vanity-cli"]
+members = ["crates/vanity-core", "crates/vanity-cli", "crates/vanity-web"]
+# vanity-web is only meant for wasm32-unknown-unknown, so a plain `cargo build` leaves it out.
+# Build it with `cargo build -p vanity-web --target wasm32-unknown-unknown`, or `nix build .#web`.
+default-members = ["crates/vanity-core", "crates/vanity-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +11,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-vanity-core = { path = "crates/vanity-core" }
+# Without os-rng, so the browser build can leave getrandom out; the CLI turns it on.
+vanity-core = { path = "crates/vanity-core", default-features = false }
 wgpu = "31"
 pollster = "1"
 env_logger = "0.11"
@@ -16,6 +20,10 @@ num-bigint = "0.5"
 bech32 = "0.12"
 lexopt = "0.3"
 k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
+# Pinned exactly: the wasm-bindgen CLI that generates the JavaScript glue must be the same
+# version, and nix/web.nix checks that against the CLI from nixpkgs.
+wasm-bindgen = "=0.2.127"
+wasm-bindgen-futures = "0.4"
 
 [profile.flamegraph]
 inherits = "release"

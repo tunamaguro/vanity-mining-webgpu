@@ -10,7 +10,7 @@ name = "nostr-vanity"
 path = "src/main.rs"
 
 [dependencies]
-vanity-core.workspace = true
+vanity-core = { workspace = true, features = ["os-rng"] }
 lexopt.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
