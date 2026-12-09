@@ -2,5 +2,6 @@
 
 pub mod error;
 pub mod gpu;
+pub mod shader;
 
 pub use error::{Error, ErrorKind, Result, ResultExt};

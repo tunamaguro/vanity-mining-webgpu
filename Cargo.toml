@@ -12,6 +12,7 @@ vanity-core = { path = "crates/vanity-core" }
 wgpu = "31"
 pollster = "1"
 env_logger = "0.11"
+num-bigint = "0.5"
 
 [profile.flamegraph]
 inherits = "release"
