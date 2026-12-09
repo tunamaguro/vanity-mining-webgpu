@@ -24,6 +24,14 @@ const G = Point(
     ),
 );
 
+// A cube root of 1 mod p. Multiplying x by it is secp256k1's endomorphism: (BETA * x, y) is
+// LAMBDA * (x, y), with the matching cube root of 1 mod n that search.rs knows as LAMBDA.
+// BETA^2 = -1 - BETA, since 1 + BETA + BETA^2 = 0.
+const BETA = U256(
+    0x719501eeu, 0xc1396c28u, 0x12f58995u, 0x9cf04975u,
+    0xac3434e9u, 0x6e64479eu, 0x657c0710u, 0x7ae96a2bu,
+);
+
 // p + q, for p != q and p != -q (that is, p.x != q.x).
 fn point_add(p: Point, q: Point) -> Point {
     let y_sub = fe_sub(q.y, p.y);

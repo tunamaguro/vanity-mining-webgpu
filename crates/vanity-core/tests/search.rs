@@ -30,6 +30,7 @@ fn walk() {
             for rounds in [0, 1, 3, 2] {
                 advance(&mut search, rounds);
                 assert_eq!(search.position() % u64::from(2 * batch - 1), 0);
+                assert_eq!(search.keys_per_round(), 3 * (2 * batch - 1));
                 check_lanes(&search, &base);
             }
         }
@@ -49,7 +50,8 @@ fn hits() {
 
 /// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher.
 fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
-    // Easy enough that 100 lanes × 15 keys give dozens of matches for every group.
+    // Easy enough that 100 lanes give dozens of matches for every group, and few enough that
+    // one dispatch never has more than HIT_CAPACITY.
     let patterns = patterns(&["prefix:q", "suffix:p,contains:z", "contains:x9"]);
     let base = &bases()[0];
     let mut search = new_search(gpu, &patterns, base, batch_size);
@@ -60,16 +62,29 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
         found.extend(batch.found);
     }
 
+    // Every point is three keys: λ^0, λ^1 and λ^2 times the lane's key.
+    let lambda = BigUint::parse_bytes(
+        b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
+        16,
+    )
+    .unwrap();
     let mut expected = Vec::new();
     for lane in 0..THREADS {
         for step in 0..search.position() {
-            let npub = nip19::npub(&x_bytes(&lane_key(base, lane, step)));
-            if let Some(group) = patterns.matching_group(&npub) {
-                expected.push((lane, step, group));
+            let mut key = lane_key(base, lane, step);
+            for power in 0..3u8 {
+                let npub = nip19::npub(&x_bytes(&key));
+                if let Some(group) = patterns.matching_group(&npub) {
+                    expected.push((lane, step, power, group));
+                }
+                key = key * &lambda % order();
             }
         }
     }
-    let mut got: Vec<(u32, u64, usize)> = found.iter().map(|f| (f.lane, f.step, f.group)).collect();
+    let mut got: Vec<(u32, u64, u8, usize)> = found
+        .iter()
+        .map(|f| (f.lane, f.step, f.power, f.group))
+        .collect();
     got.sort();
     if got != expected {
         let missing: Vec<_> = expected
@@ -84,8 +99,8 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
             .collect();
         panic!(
             "hits with batch {batch_size}: expected {} matches, got {}\n  \
-             missing (lane, step, group): {missing:?}\n  \
-             extra   (lane, step, group): {extra:?}",
+             missing (lane, step, power, group): {missing:?}\n  \
+             extra   (lane, step, power, group): {extra:?}",
             expected.len(),
             got.len(),
         );
@@ -96,7 +111,10 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, batch_size: u32, rounds: [u32; 2]) {
     );
 
     for f in &found {
-        let key = lane_key(base, f.lane, f.step);
+        let mut key = lane_key(base, f.lane, f.step);
+        for _ in 0..f.power {
+            key = key * &lambda % order();
+        }
         assert_eq!(f.secret_key, be_bytes(&limbs(&key)), "secret key of {f:?}");
         assert_eq!(f.public_key, x_bytes(&key), "public key of {f:?}");
     }
@@ -144,9 +162,9 @@ fn restart() {
     advance(&mut search, 2);
     check_lanes(&search, &second);
 
-    let before = search.secret_key(0, 0);
+    let before = search.secret_key(0, 0, 0);
     search.reseed();
-    assert_ne!(search.secret_key(0, 0), before, "reseed kept the base");
+    assert_ne!(search.secret_key(0, 0, 0), before, "reseed kept the base");
 }
 
 #[test]
@@ -160,8 +178,8 @@ fn random_base() {
     };
     let (a, b) = (new(), new());
     assert_ne!(
-        a.secret_key(0, 0),
-        b.secret_key(0, 0),
+        a.secret_key(0, 0, 0),
+        b.secret_key(0, 0, 0),
         "two random searches share a base"
     );
 
@@ -170,7 +188,7 @@ fn random_base() {
     let half = u64::from(a.batch() - 1);
     for (lane, got) in (0..THREADS).zip(&got) {
         let expected = point_words(&ProjectivePoint::mul_by_generator(
-            &a.secret_key(lane, half),
+            &a.secret_key(lane, half, 0),
         ));
         assert_eq!(
             *got, expected,
@@ -242,7 +260,7 @@ fn check_lanes(search: &Search, base: &BigUint) {
     // secret_key is what turns a hit back into a key, so it must agree with the lanes.
     for (lane, expected) in (0..THREADS).zip(&expected) {
         let from_secret_key = point_words(&ProjectivePoint::mul_by_generator(
-            &search.secret_key(lane, position),
+            &search.secret_key(lane, position, 0),
         ));
         assert_eq!(
             from_secret_key, *expected,

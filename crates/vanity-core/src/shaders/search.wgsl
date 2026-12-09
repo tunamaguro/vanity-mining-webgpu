@@ -25,6 +25,12 @@
 // so two keys share about 3 multiplications for their inverse and 1/BATCH of an inversion.
 // Only x is computed for the keys that are checked; y only for the next centre.
 //
+// Every x checked stands for three keys. secp256k1 has a cube root of 1 mod p, BETA, and one
+// mod n, LAMBDA, with LAMBDA * (x, y) = (BETA * x, y). The npub only depends on x, so with the
+// key K at x, the keys LAMBDA * K and LAMBDA^2 * K are at BETA * x and BETA^2 * x =
+// -x - BETA * x: one more multiplication for two more keys. A hit says which power of LAMBDA
+// it was, and the CPU multiplies the lane's key by it.
+//
 // This needs C != ±Q for every Q in the table, that is, a lane's key is never within KEYS of 0
 // (mod n). For a random base that never happens in practice; if it did, some d[j] would be 0,
 // the whole round would come out wrong, and the CPU would reject anything it reported.
@@ -47,11 +53,12 @@ struct Params {
     batch: u32,
 }
 
-// A key that matched: lane `lane`, `step` keys into this dispatch, and the first pattern
-// group it satisfies.
+// A key that matched: LAMBDA^power times the key `step` keys into this dispatch in lane
+// `lane`, and the first pattern group it satisfies.
 struct Hit {
     lane: u32,
     step: u32,
+    power: u32,
     group: u32,
 }
 
@@ -69,14 +76,25 @@ struct Hits {
 // table[j] = (j + 1) G for j < HALF, and table[HALF] = KEYS G.
 @group(0) @binding(4) var<storage, read> table: array<Point>;
 
+// Checks the keys at x, BETA * x and BETA^2 * x.
 fn check(x: U256, lane: u32, step: u32) {
-    let group = matching_group(x);
-    if group != NO_MATCH {
-        // Other threads may be recording hits at the same moment. atomicAdd returns the
-        // count from before this thread's increment, so every hit gets its own slot.
-        let slot = atomicAdd(&hits.count, 1u);
-        if slot < arrayLength(&hits.items) {
-            hits.items[slot] = Hit(lane, step, group);
+    let x1 = fe_mul(x, BETA);
+    let x2 = fe_sub(U256(), fe_add(x, x1));
+    for (var power = 0u; power < 3u; power++) {
+        var xp = x;
+        if power == 1u {
+            xp = x1;
+        } else if power == 2u {
+            xp = x2;
+        }
+        let group = matching_group(xp);
+        if group != NO_MATCH {
+            // Other threads may be recording hits at the same moment. atomicAdd returns the
+            // count from before this thread's increment, so every hit gets its own slot.
+            let slot = atomicAdd(&hits.count, 1u);
+            if slot < arrayLength(&hits.items) {
+                hits.items[slot] = Hit(lane, step, power, group);
+            }
         }
     }
 }
@@ -111,8 +129,6 @@ fn search(
         }
         var inv = fe_inv(acc);
 
-        check(p.x, lane, centre);
-
         var next: Point;
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
@@ -122,26 +138,32 @@ fn search(
                 inv = fe_mul(inv, fe_sub(table[k].x, p.x));
             }
             let q = table[k];
-            // table[HALF] gives the next centre, the others two keys each: C + q, then C - q,
-            // whose slope uses -q.y.
+            // Two passes for every table entry, with one check between them (the shader stays
+            // small that way). For table[j - 1] = jG they check C + jG, then C - jG, whose
+            // slope uses -q.y. For table[HALF] = KEYS G, the first pass makes the next centre
+            // instead, and the second checks the centre C itself.
             let is_next = k == HALF;
-            let signs = select(2u, 1u, is_next);
-            for (var sign = 0u; sign < signs; sign++) {
+            for (var sign = 0u; sign < 2u; sign++) {
                 let minus = sign == 1u;
-                var dy: U256;
-                if minus {
-                    dy = fe_add(q.y, p.y);
-                } else {
-                    dy = fe_sub(q.y, p.y);
+                var x = p.x;
+                var step = centre;
+                if !(is_next && minus) {
+                    var dy: U256;
+                    if minus {
+                        dy = fe_add(q.y, p.y);
+                    } else {
+                        dy = fe_sub(q.y, p.y);
+                    }
+                    // For C - q this is minus the slope, which squares to the same.
+                    let lambda = fe_mul(dy, inv_k);
+                    x = fe_sub(fe_sub(fe_sqr(lambda), p.x), q.x);
+                    if is_next {
+                        next = Point(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
+                        continue;
+                    }
+                    step = select(centre + j, centre - j, minus);
                 }
-                // For C - q this is minus the slope, which squares to the same.
-                let lambda = fe_mul(dy, inv_k);
-                let x = fe_sub(fe_sub(fe_sqr(lambda), p.x), q.x);
-                if is_next {
-                    next = Point(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
-                } else {
-                    check(x, lane, select(centre + j, centre - j, minus));
-                }
+                check(x, lane, step);
             }
         }
         p = next;

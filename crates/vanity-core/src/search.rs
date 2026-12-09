@@ -11,18 +11,24 @@
 //! C − jG share theirs, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
 //! `32 · batch` bytes of private memory per thread.
 //!
+//! Each point also stands for two more keys: secp256k1's endomorphism λ·(x, y) = (β·x, y) means
+//! that λ·k and λ²·k have the public keys at β·x and β²·x, and the npub only depends on x. So
+//! the GPU checks three keys per point for one more multiplication, and a match may be
+//! λ or λ² times a lane's key ([`Found::power`]).
+//!
 //! The CPU computes each lane's first public key once, with k256. After that the points live on
 //! the GPU, and every [`Search::advance`] moves all lanes on by the same number of keys, so a
-//! lane's key is always [`Search::secret_key`]`(lane, position)`.
+//! lane's key is always [`Search::secret_key`]`(lane, position, 0)`.
 //!
-//! Keys from one base are close to each other: any two differ by less than 2^85, so someone who
-//! learns one of them could find the other with about 2^43 steps of work. Hand out at most one
+//! Keys from one base are close to each other: any two are λ^a·(k + d1) and λ^b·(k + d2) with
+//! |d1 − d2| < 2^85, so someone who learns one of them could find the other with about
+//! 3·2^43 steps of work. Hand out at most one
 //! key per base, and start over with `Search::reseed` (or [`Search::restart`] with a fresh
 //! random base) before looking for the next one.
 //!
 //! On the way, the GPU checks every key's npub against the [`Patterns`], with code generated for
 //! them by [`matcher`]. It only reports where
-//! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
+//! a match was (lane, step, power of λ and pattern group). The CPU rebuilds the secret key from that,
 //! computes the public key again with k256 and checks the patterns itself before handing the
 //! key out as a [`Found`].
 
@@ -60,10 +66,17 @@ pub const MAX_BATCH: u32 = 1024;
 
 /// The most matches one [`Search::advance`] can report. More than that are counted in
 /// [`Batch::dropped`] but lost.
-pub const HIT_CAPACITY: u32 = 1024;
+pub const HIT_CAPACITY: u32 = 4096;
 
-/// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, group.
-const HIT_WORDS: usize = 3;
+/// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, power, group.
+const HIT_WORDS: usize = 4;
+
+/// λ, the cube root of 1 mod n that goes with `BETA` in `shaders/point.wgsl`:
+/// λ·(x, y) = (β·x, y). Big-endian.
+const LAMBDA: [u8; 32] = [
+    0x53, 0x63, 0xad, 0x4c, 0xc0, 0x5c, 0x30, 0xe0, 0xa5, 0x26, 0x1c, 0x02, 0x88, 0x12, 0x64, 0x5a,
+    0x12, 0x2e, 0x22, 0xea, 0x20, 0x81, 0x66, 0x78, 0xdf, 0x02, 0x96, 0x7c, 0x1b, 0x23, 0xbd, 0x72,
+];
 
 /// A point as the shader stores it: the 8 little-endian u32 limbs of x, then those of y.
 pub type PointWords = [u32; 16];
@@ -75,6 +88,10 @@ pub struct Found {
     pub lane: u32,
     /// How many keys into the lane it was, counted from the start of the search.
     pub step: u64,
+    /// The key is λ^power times that key of the lane (0, 1 or 2): the GPU checks the keys k,
+    /// λ·k and λ²·k of every point it computes, since their public keys share y and have
+    /// x, β·x and β²·x.
+    pub power: u8,
     /// The index of the first pattern group it satisfies.
     pub group: usize,
     /// The secret key as 32 big-endian bytes.
@@ -99,6 +116,7 @@ impl fmt::Debug for Found {
         f.debug_struct("Found")
             .field("lane", &self.lane)
             .field("step", &self.step)
+            .field("power", &self.power)
             .field("group", &self.group)
             .field("npub", &self.npub())
             .finish_non_exhaustive()
@@ -307,8 +325,14 @@ impl Search {
         self.batch
     }
 
-    /// Keys per lane and round: 2·batch − 1.
+    /// Keys per lane and round: 2·batch − 1 points, and each point is 3 keys (λ^0, λ^1 and λ^2
+    /// times its key).
     pub fn keys_per_round(&self) -> u32 {
+        3 * self.points_per_round()
+    }
+
+    /// Points per lane and round, 2·batch − 1: how far a lane moves on in a round.
+    pub fn points_per_round(&self) -> u32 {
         2 * self.batch - 1
     }
 
@@ -321,9 +345,16 @@ impl Search {
         &self.patterns
     }
 
-    /// The secret key of lane `thread` after `step` keys: k + thread·2^64 + step (mod n).
-    pub fn secret_key(&self, thread: u32, step: u64) -> Scalar {
-        self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step))
+    /// The secret key of lane `thread` after `step` keys, times λ^power:
+    /// λ^power · (k + thread·2^64 + step) (mod n).
+    ///
+    /// # Panics
+    ///
+    /// If `power` is above 2.
+    pub fn secret_key(&self, thread: u32, step: u64, power: u8) -> Scalar {
+        assert!(power < 3, "λ has order 3, so powers are 0, 1 or 2");
+        let key = self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step));
+        (0..power).fold(key, |key, _| key * lambda())
     }
 
     /// Starts over from a fresh random base key, keeping the patterns and the pipeline. See the
@@ -351,8 +382,9 @@ impl Search {
         self.position = 0;
     }
 
-    /// Moves every lane on by `rounds` rounds of [`Search::keys_per_round`] keys, waits for the GPU, and
-    /// returns the keys on the way that matched, after checking each of them on the CPU.
+    /// Moves every lane on by `rounds` rounds of [`Search::points_per_round`] keys, checking
+    /// [`Search::keys_per_round`] keys per lane and round. Waits for the GPU, and returns the
+    /// keys on the way that matched, after checking each of them on the CPU.
     ///
     /// The time this takes grows with [`Search::keys_per_advance`]. Keep it well under a second
     /// or two: operating systems reset a GPU that stays busy for too long.
@@ -362,7 +394,7 @@ impl Search {
     /// If one lane would move on by 2^32 keys or more in this call.
     pub async fn advance(&mut self, rounds: u32) -> Result<Batch> {
         let start = self.position;
-        let steps = u32::try_from(u64::from(rounds) * u64::from(self.keys_per_round()))
+        let steps = u32::try_from(u64::from(rounds) * u64::from(self.points_per_round()))
             .expect("fewer than 2^32 keys per lane in one dispatch");
         // Queued writes land before the next submit, so the dispatch sees both.
         self.queue
@@ -384,10 +416,11 @@ impl Search {
         let count = words[0];
         let stored = count.min(HIT_CAPACITY);
         let mut found = Vec::with_capacity(stored as usize);
-        for &[lane, step, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize] {
-            found.push(self.check(lane, start + u64::from(step), group as usize)?);
+        for &[lane, step, power, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize]
+        {
+            found.push(self.check(lane, start + u64::from(step), power, group as usize)?);
         }
-        found.sort_by_key(|key| (key.lane, key.step));
+        found.sort_by_key(|key| (key.lane, key.step, key.power));
         Ok(Batch {
             found,
             dropped: count - stored,
@@ -395,22 +428,24 @@ impl Search {
     }
 
     /// Every lane's next centre, the public key of [`Search::secret_key`]`(lane, position +
-    /// batch − 1)`, as the shader stores it. Mostly for tests.
+    /// batch − 1, 0)`, as the shader stores it. Mostly for tests.
     pub async fn read_points(&self) -> Result<Vec<PointWords>> {
         let words = read_buffer(&self.device, &self.queue, &self.points).await?;
         Ok(words.as_chunks::<16>().0.to_vec())
     }
 
     /// Turns a hit from the GPU into a key, after checking that its npub really matches.
-    fn check(&self, lane: u32, step: u64, group: usize) -> Result<Found> {
+    fn check(&self, lane: u32, step: u64, power: u32, group: usize) -> Result<Found> {
         let mismatch = |why: String| {
-            Err(Error::new(ErrorKind::GpuMismatch)
-                .with_note(format!("lane {lane}, step {step}, group {group}: {why}")))
+            Err(Error::new(ErrorKind::GpuMismatch).with_note(format!(
+                "lane {lane}, step {step}, power {power}, group {group}: {why}"
+            )))
         };
-        if lane >= self.threads || step >= self.position {
+        if lane >= self.threads || step >= self.position || power > 2 {
             return mismatch("there is no such key in this search".to_string());
         }
-        let secret_key = self.secret_key(lane, step);
+        let power = power as u8;
+        let secret_key = self.secret_key(lane, step, power);
         let point = ProjectivePoint::mul_by_generator(&secret_key).to_affine();
         let Some((public_key, _)) = coordinates(&point) else {
             return mismatch("the key's public key is the point at infinity".to_string());
@@ -423,6 +458,7 @@ impl Search {
         Ok(Found {
             lane,
             step,
+            power,
             group,
             secret_key: secret_key.to_repr().into(),
             public_key,
@@ -560,6 +596,11 @@ fn start_points(base: &Scalar, threads: u32) -> Vec<PointWords> {
                 .unwrap_or_else(|| panic!("lane {lane} starts at key 0, the point at infinity"))
         })
         .collect()
+}
+
+/// λ as a scalar.
+fn lambda() -> Scalar {
+    Scalar::from_repr(LAMBDA.into()).expect("λ is below n")
 }
 
 /// The key of lane 0's first centre: the middle of its first round.
