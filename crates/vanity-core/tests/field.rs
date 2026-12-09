@@ -75,6 +75,49 @@ fn limbs_sqr() {
     check_limbs("sqr", |x, _, p| (x * x) % p);
 }
 
+/// fe_top_word is the top word of the canonical value or 1 below it, on the GPU and on the
+/// CPU. The edge cases of [`limb_pairs`] include values where it is 1 below, from the fold of
+/// 2^256 and from the canonical value wrapping through p.
+#[test]
+fn limbs_top_word() {
+    let (a, _) = limb_pairs();
+    let p = big(&P);
+    let expected: Vec<u32> = a.iter().map(|x| limbs::<8>(&(value(x) % &p))[7]).collect();
+    let mut seen = [false; 2];
+    for (x, &top) in a.iter().zip(&expected) {
+        let gap = top.wrapping_sub(top_word_estimate(x)) as usize;
+        assert!(gap < 2, "fe_top_word is {gap} below for {x:?}");
+        seen[gap] = true;
+    }
+    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let words: Vec<u32> = a.iter().flat_map(fe_words).collect();
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
+    let got = common::run(
+        gpu,
+        &source,
+        "test_top_word",
+        &[&words, &words],
+        a.len() * 8,
+        a.len() as u32,
+    );
+    for (i, x) in a.iter().enumerate() {
+        let (estimate, top) = (got[i * 8], got[i * 8 + 1]);
+        assert_eq!(top, expected[i], "fe_to_u256 for {x:?}");
+        assert_eq!(estimate, top_word_estimate(x), "fe_top_word for {x:?}");
+    }
+}
+
+/// What fe_top_word computes, from the generated WGSL's formula: limbs 17, 18 and 19 shifted
+/// to bit 224, wrapping.
+fn top_word_estimate(x: &Limbs) -> u32 {
+    (x[17] >> 3)
+        .wrapping_add(x[18] << 10)
+        .wrapping_add(x[19] << 23)
+}
+
 /// Runs `test_<name>` of limbs_test.wgsl on loose limbs and compares with
 /// `reference(a, b, p)`, where a and b are the values of the limbs.
 fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
@@ -140,6 +183,11 @@ fn limb_pairs() -> (Vec<Limbs>, Vec<Limbs>) {
         // p itself, and p - 1, in exact limbs.
         fe_from(&big(&P)),
         fe_from(&(big(&P) - 1u8)),
+        // For fe_top_word: values whose canonical form wraps through p (2^260 - 1, 2^256 - 1),
+        // and 5 * 2^224 - 1 + 2^256, whose top word goes up by one when 2^256 is folded in.
+        fe_from(&((BigUint::from(1u8) << 260) - 1u8)),
+        fe_from(&((BigUint::from(1u8) << 256) - 1u8)),
+        fe_from(&((BigUint::from(5u8) << 224) - 1u8 + (BigUint::from(1u8) << 256))),
     ];
     for k in 0..N {
         let mut fe = [0; N];

@@ -611,6 +611,59 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
     )
 }
 
+/// A cheap look at the top word (bits 224..255) of the canonical value, for the search to skip
+/// fe_to_u256 for keys that cannot match: the top word is A or A + 1 (mod 2^32) for the A
+/// returned, which only takes the limbs that reach above 2^224. With the value
+/// V = L + H * 2^256 (L < 2^256), and S what A leaves out (the limbs below 2^224 and the bits
+/// of the next limb up that are below 2^224):
+///
+/// - V is congruent to L + H * (2^32 + 977), which is below 2p, so the canonical value is that
+///   or that minus p
+/// - S < 2 * 2^224, so V's bits from 224 up are A or A + 1
+/// - adding H * (2^32 + 977) to L carries into the top word at most once, and not if S already
+///   did, since S + H * (2^32 + 977) < 2 * 2^224
+/// - p only comes off when L + H * (2^32 + 977) >= p, which needs L's top word at 0xffffffff
+///   and no carry from S (by the same bound), so A = 0xffffffff, and the canonical top word is
+///   then 0 = A + 1
+fn fe_top_word(bounds: &[u64; N]) -> String {
+    const TOP: usize = 224;
+    let bits = BITS as usize;
+    let first = TOP / bits;
+    let one = BigUint::from(1u8);
+    let left_out: BigUint = (0..first)
+        .map(|k| BigUint::from(bounds[k]) << (bits * k))
+        .sum::<BigUint>()
+        + ((&one << (TOP - first * bits)) - 1u8) * (&one << (first * bits));
+    let max: BigUint = (0..N).map(|k| BigUint::from(bounds[k]) << (bits * k)).sum();
+    let c = (&one << 32) + 977u32;
+    let fold = (max >> 256) * &c;
+    assert!(
+        left_out + fold + c < &one << (TOP + 1),
+        "fe_top_word can be more than 1 below"
+    );
+    let terms: Vec<String> = (first..N)
+        .map(|k| {
+            let limb = if k % 2 == 0 {
+                format!("(a[{}] & 0xffffu)", k / 2)
+            } else {
+                format!("(a[{}] >> 16u)", k / 2)
+            };
+            let shift = (bits * k) as isize - TOP as isize;
+            match shift.cmp(&0) {
+                core::cmp::Ordering::Greater => format!("({limb} << {shift}u)"),
+                core::cmp::Ordering::Less => format!("({limb} >> {}u)", -shift),
+                core::cmp::Ordering::Equal => limb,
+            }
+        })
+        .collect();
+    format!(
+        "// A with the top word of fe_to_u256(a) (bits 224..255) either A or A + 1 (mod 2^32), from\n\
+         // the top three limbs alone (the additions wrap).\n\
+         fn fe_top_word(a: Fe) -> u32 {{\n    return {};\n}}\n",
+        terms.join(" + ")
+    )
+}
+
 /// The limb bounds every generated function accepts and keeps to: the smallest bounds that
 /// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_add and fe_sub.
 pub fn limb_bounds() -> [u64; N] {
@@ -649,6 +702,7 @@ pub fn generate() -> String {
         fe_sub(&bounds).wgsl,
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
+        fe_top_word(&bounds),
     ];
     for part in parts {
         out.push_str(&part);

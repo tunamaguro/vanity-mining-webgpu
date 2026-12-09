@@ -90,6 +90,10 @@ fn check(x: Fe, lane: u32, step: u32) {
         } else if power == 2u {
             xp = x2;
         }
+        // Making xp canonical takes a full carry; most keys are ruled out before that.
+        if !may_match(fe_top_word(xp)) {
+            continue;
+        }
         let group = matching_group(fe_to_u256(xp));
         if group != NO_MATCH {
             // Other threads may be recording hits at the same moment. atomicAdd returns the

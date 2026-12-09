@@ -80,6 +80,32 @@ fn conditions() {
     }
 }
 
+/// may_match rules out nearly every key for prefixes long enough to fill the top word, also
+/// when every group has one (the matching cases themselves are checked by every scenario).
+#[test]
+fn may_match_rules_out() {
+    let cases = cases();
+    let c = |i: usize| cases[i].1.as_str();
+    for groups in [
+        vec![format!("prefix:{}", &c(0)[..7])],
+        vec![
+            format!("prefix:{}", &c(1)[..10]),
+            format!("prefix:{},suffix:qq", &c(2)[..7]),
+        ],
+    ] {
+        let patterns = patterns(&groups);
+        let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
+        let Some(got) = run(&xs, &patterns, "test_may_match") else {
+            return;
+        };
+        let passed = got.iter().filter(|&&bits| bits != 0).count();
+        assert!(
+            passed <= 4,
+            "may_match with {patterns} let {passed} cases through"
+        );
+    }
+}
+
 /// Several groups and several conditions per group.
 #[test]
 fn groups() {
@@ -97,7 +123,7 @@ fn groups() {
     );
 }
 
-fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
+fn patterns(groups: &[impl AsRef<str>]) -> Patterns {
     let groups = groups
         .iter()
         .map(|g| {
@@ -105,11 +131,25 @@ fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
             g.parse().unwrap_or_else(|e| panic!("{g}: {e:?}"))
         })
         .collect();
-    let patterns = Patterns::new(groups).unwrap();
+    Patterns::new(groups).unwrap()
+}
+
+/// Runs matching_group over the cases and compares with the CPU, and checks that may_match lets
+/// every matching case through.
+fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
+    let patterns = patterns(groups);
     let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
     let Some(got) = run(&xs, &patterns, "test_matching_group") else {
         return;
     };
+    let may = run(&xs, &patterns, "test_may_match").unwrap();
+    for (i, (&group, &bits)) in got.iter().zip(&may).enumerate() {
+        assert!(
+            group == NO_MATCH || bits == 3,
+            "may_match with {patterns} rules out {NPUB_PREFIX}{} (bits {bits})",
+            cases[i].1
+        );
+    }
     let expected: Vec<u32> = cases
         .iter()
         .map(|(_, chars)| {

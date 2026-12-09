@@ -851,3 +851,9 @@ fn fe_to_u256(a: Fe) -> U256 {
     }
     return x;
 }
+
+// A with the top word of fe_to_u256(a) (bits 224..255) either A or A + 1 (mod 2^32), from
+// the top three limbs alone (the additions wrap).
+fn fe_top_word(a: Fe) -> u32 {
+    return ((a[8] >> 16u) >> 3u) + ((a[9] & 0xffffu) << 10u) + ((a[9] >> 16u) << 23u);
+}

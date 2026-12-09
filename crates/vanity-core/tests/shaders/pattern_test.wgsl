@@ -18,3 +18,15 @@ fn test_matching_group(
     }
     out[i] = matching_group(cases[i]);
 }
+
+// Bit 0: may_match(top), bit 1: may_match(top - 1), with top the case's top word: both should
+// be set wherever matching_group finds a group.
+@compute @workgroup_size(64)
+fn test_may_match(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&cases) {
+        return;
+    }
+    let top = cases[i][7];
+    out[i] = select(0u, 1u, may_match(top)) | select(0u, 2u, may_match(top - 1u));
+}
