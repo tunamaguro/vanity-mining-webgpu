@@ -6,23 +6,10 @@
 
 mod common;
 
+use common::{P, U256, big, check, limbs, pairs};
 use num_bigint::BigUint;
 
-type U256 = [u32; 8];
-
 const KERNELS: &str = include_str!("shaders/u256_test.wgsl");
-
-/// secp256k1's field prime, a handy number with a long run of ones.
-const P: U256 = [
-    0xffff_fc2f,
-    0xffff_fffe,
-    u32::MAX,
-    u32::MAX,
-    u32::MAX,
-    u32::MAX,
-    u32::MAX,
-    u32::MAX,
-];
 
 #[test]
 fn mul_wide() {
@@ -98,35 +85,13 @@ fn mul() {
 
 /// Runs `entry_point` on every pair (a[i], b[i]); `None` when there is no GPU.
 fn run(entry_point: &str, a: &[U256], b: &[U256], words_per_case: usize) -> Option<Vec<u32>> {
-    let gpu = common::gpu()?;
-    let source = format!("{}\n{}", vanity_core::shader::U256, KERNELS);
-    Some(common::run(
-        gpu,
-        &source,
-        entry_point,
-        &[a.as_flattened(), b.as_flattened()],
-        a.len() * words_per_case,
-        a.len() as u32,
-    ))
+    let source = [vanity_core::shader::U256, KERNELS].join("\n");
+    common::run_pairs(&source, entry_point, a, b, words_per_case)
 }
 
 /// Every pair of edge values, then random pairs.
 fn cases() -> (Vec<U256>, Vec<U256>) {
-    let edges = edge_values();
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    for x in &edges {
-        for y in &edges {
-            a.push(*x);
-            b.push(*y);
-        }
-    }
-    let mut rng = SplitMix64(0x5eed);
-    for _ in 0..2000 {
-        a.push(rng.u256());
-        b.push(rng.u256());
-    }
-    (a, b)
+    pairs(&edge_values(), |rng| rng.u256())
 }
 
 fn edge_values() -> Vec<U256> {
@@ -152,60 +117,4 @@ fn edge_values() -> Vec<U256> {
         [0xffff_0000; 8],
         [0x0000_ffff; 8],
     ]
-}
-
-/// Panics with the first case whose words differ.
-fn check(name: &str, a: &[U256], b: &[U256], got: &[u32], expected: &[u32], words: usize) {
-    let case = |output: &[u32], i: usize| output[i * words..(i + 1) * words].to_vec();
-    let wrong: Vec<usize> = (0..a.len())
-        .filter(|&i| case(got, i) != case(expected, i))
-        .collect();
-    if let Some(&i) = wrong.first() {
-        panic!(
-            "{name}: {} of {} cases are wrong. First is case {i}:\n  \
-             a        = {}\n  \
-             b        = {}\n  \
-             expected = {}\n  \
-             got      = {}",
-            wrong.len(),
-            a.len(),
-            hex(&a[i]),
-            hex(&b[i]),
-            hex(&case(expected, i)),
-            hex(&case(got, i)),
-        );
-    }
-}
-
-fn hex(words: &[u32]) -> String {
-    let words: Vec<String> = words.iter().rev().map(|w| format!("{w:08x}")).collect();
-    words.join("_")
-}
-
-fn big(limbs: &[u32]) -> BigUint {
-    BigUint::from_slice(limbs)
-}
-
-/// The value as N little-endian limbs; it must fit.
-fn limbs<const N: usize>(value: &BigUint) -> [u32; N] {
-    let digits = value.to_u32_digits();
-    let mut out = [0; N];
-    out[..digits.len()].copy_from_slice(&digits);
-    out
-}
-
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn u256(&mut self) -> U256 {
-        std::array::from_fn(|_| self.next() as u32)
-    }
 }

@@ -1,13 +1,32 @@
 //! Helpers shared by the GPU tests.
 
+// Every test binary compiles this module but uses only part of it.
+#![allow(dead_code)]
+
 use std::sync::OnceLock;
 
+use num_bigint::BigUint;
 use vanity_core::gpu::Gpu;
 use wgpu::util::DeviceExt;
 
 /// Threads per workgroup that [`run`] assumes: kernels must use `@workgroup_size(64)`
 /// and return early for ids past the end of their input.
 pub const WORKGROUP_SIZE: u32 = 64;
+
+/// A 256-bit number as 8 little-endian u32 limbs, as in `shaders/u256.wgsl`.
+pub type U256 = [u32; 8];
+
+/// secp256k1's field prime p = 2^256 - 2^32 - 977.
+pub const P: U256 = [
+    0xffff_fc2f,
+    0xffff_fffe,
+    u32::MAX,
+    u32::MAX,
+    u32::MAX,
+    u32::MAX,
+    u32::MAX,
+    u32::MAX,
+];
 
 /// One device shared by every test in the binary.
 ///
@@ -28,8 +47,9 @@ pub fn gpu() -> Option<&'static Gpu> {
 
 /// Runs `entry_point` from `source` with `invocations` threads and returns the output buffer.
 ///
-/// `inputs[k]` is bound read-only at `@group(0) @binding(k)`, and an `output_words` long
-/// `array<u32>` (zero-filled) follows at the next binding.
+/// `inputs[k]` is bound as read-only storage at `@group(0) @binding(k)`, and an `output_words`
+/// long `array<u32>` (zero-filled) follows at the next binding. The layout is fixed by
+/// `inputs`, so a kernel may leave some of the bindings unused.
 pub fn run(
     gpu: &Gpu,
     source: &str,
@@ -40,13 +60,46 @@ pub fn run(
 ) -> Vec<u32> {
     let Gpu { device, queue, .. } = gpu;
 
+    let storage = |binding: usize, read_only| wgpu::BindGroupLayoutEntry {
+        binding: binding as u32,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..inputs.len())
+        .map(|k| storage(k, true))
+        .chain([storage(inputs.len(), false)])
+        .collect();
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(entry_point),
+        entries: &layout_entries,
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(entry_point),
+        bind_group_layouts: &[Some(&bind_group_layout)],
+        immediate_size: 0,
+    });
+
+    // Catch compile errors here: wgpu's default handler panics without saying what is wrong.
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry_point),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
+    if pollster::block_on(scope.pop()).is_some() {
+        let info = pollster::block_on(module.get_compilation_info());
+        panic!(
+            "{entry_point}: the WGSL does not compile\n{}",
+            describe_compilation(&info)
+        );
+    }
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(entry_point),
-        layout: None,
+        layout: Some(&pipeline_layout),
         module: &module,
         entry_point: Some(entry_point),
         compilation_options: Default::default(),
@@ -89,7 +142,7 @@ pub fn run(
         .collect();
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(entry_point),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout: &bind_group_layout,
         entries: &entries,
     });
 
@@ -116,6 +169,111 @@ pub fn run(
         .iter()
         .map(|word| u32::from_le_bytes(*word))
         .collect()
+}
+
+/// Runs a kernel that reads `a` and `b` at bindings 0 and 1 and writes `words_per_case` words
+/// for each pair (a[i], b[i]). `None` when there is no GPU.
+pub fn run_pairs(
+    source: &str,
+    entry_point: &str,
+    a: &[U256],
+    b: &[U256],
+    words_per_case: usize,
+) -> Option<Vec<u32>> {
+    let gpu = gpu()?;
+    Some(run(
+        gpu,
+        source,
+        entry_point,
+        &[a.as_flattened(), b.as_flattened()],
+        a.len() * words_per_case,
+        a.len() as u32,
+    ))
+}
+
+/// Every pair of `edges`, then 2000 pairs from `random`.
+pub fn pairs(
+    edges: &[U256],
+    mut random: impl FnMut(&mut SplitMix64) -> U256,
+) -> (Vec<U256>, Vec<U256>) {
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for x in edges {
+        for y in edges {
+            a.push(*x);
+            b.push(*y);
+        }
+    }
+    let mut rng = SplitMix64(0x5eed);
+    for _ in 0..2000 {
+        a.push(random(&mut rng));
+        b.push(random(&mut rng));
+    }
+    (a, b)
+}
+
+/// Panics with the first case whose words differ, printing every number most significant
+/// word first.
+pub fn check(name: &str, a: &[U256], b: &[U256], got: &[u32], expected: &[u32], words: usize) {
+    let case = |output: &[u32], i: usize| output[i * words..(i + 1) * words].to_vec();
+    let wrong: Vec<usize> = (0..a.len())
+        .filter(|&i| case(got, i) != case(expected, i))
+        .collect();
+    if let Some(&i) = wrong.first() {
+        panic!(
+            "{name}: {} of {} cases are wrong. First is case {i}:\n  \
+             a        = {}\n  \
+             b        = {}\n  \
+             expected = {}\n  \
+             got      = {}",
+            wrong.len(),
+            a.len(),
+            hex(&a[i]),
+            hex(&b[i]),
+            hex(&case(expected, i)),
+            hex(&case(got, i)),
+        );
+    }
+}
+
+pub fn hex(words: &[u32]) -> String {
+    let words: Vec<String> = words.iter().rev().map(|w| format!("{w:08x}")).collect();
+    words.join("_")
+}
+
+pub fn big(limbs: &[u32]) -> BigUint {
+    BigUint::from_slice(limbs)
+}
+
+/// The value as N little-endian limbs; it must fit.
+pub fn limbs<const N: usize>(value: &BigUint) -> [u32; N] {
+    let digits = value.to_u32_digits();
+    let mut out = [0; N];
+    out[..digits.len()].copy_from_slice(&digits);
+    out
+}
+
+pub struct SplitMix64(pub u64);
+
+impl SplitMix64 {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    pub fn u256(&mut self) -> U256 {
+        std::array::from_fn(|_| self.next() as u32)
+    }
+}
+
+/// The compiler's messages; naga's already quote the offending line. Line numbers count from
+/// the start of the concatenated source, so search for the quoted text.
+fn describe_compilation(info: &wgpu::CompilationInfo) -> String {
+    let messages: Vec<&str> = info.messages.iter().map(|m| m.message.trim()).collect();
+    messages.join("\n")
 }
 
 fn to_bytes(words: &[u32]) -> Vec<u8> {
