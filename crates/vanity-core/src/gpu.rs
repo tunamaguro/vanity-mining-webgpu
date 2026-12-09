@@ -6,7 +6,6 @@ use crate::pattern::{KeyFormat, Pattern};
 use k256::elliptic_curve::BatchNormalize;
 use k256::{ProjectivePoint, Scalar};
 use std::fmt;
-use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
 const SHADER: &str = include_str!("search.wgsl");
@@ -39,9 +38,6 @@ impl Default for MinerConfig {
 pub enum MinerError {
     NoAdapter(String),
     Device(String),
-    /// The GPU reset or rejected work while searching (often a dispatch
-    /// that ran too long on a slow GPU). Fewer threads usually helps.
-    GpuLost(String),
     Readback(String),
     Random(String),
     InvalidConfig(String),
@@ -52,7 +48,6 @@ impl fmt::Display for MinerError {
         match self {
             MinerError::NoAdapter(e) => write!(f, "no WebGPU adapter available: {e}"),
             MinerError::Device(e) => write!(f, "could not open the GPU device: {e}"),
-            MinerError::GpuLost(e) => write!(f, "the GPU stopped responding: {e}"),
             MinerError::Readback(e) => write!(f, "reading results from the GPU failed: {e}"),
             MinerError::Random(e) => write!(f, "random number generator failed: {e}"),
             MinerError::InvalidConfig(e) => write!(f, "invalid configuration: {e}"),
@@ -85,8 +80,6 @@ pub struct Miner {
     results_buf: wgpu::Buffer,
     staging_buf: wgpu::Buffer,
     params: Vec<u32>,
-    /// Set by the device-lost / uncaptured-error callbacks.
-    gpu_error: Arc<Mutex<Option<String>>>,
     pattern: Pattern,
     config: MinerConfig,
     adapter_info: String,
@@ -140,26 +133,6 @@ impl Miner {
             })
             .await
             .map_err(|e| MinerError::Device(e.to_string()))?;
-
-        // Mobile drivers in particular may reset the GPU when a dispatch runs
-        // too long; remember why so step() can report it instead of hanging.
-        let gpu_error = Arc::new(Mutex::new(None::<String>));
-        {
-            let lost = gpu_error.clone();
-            device.set_device_lost_callback(move |reason, msg| {
-                if let Ok(mut e) = lost.lock() {
-                    e.get_or_insert(format!("GPU device lost ({reason:?}): {msg}"));
-                }
-            });
-            let uncaptured = gpu_error.clone();
-            device.on_uncaptured_error(Arc::new(move |err: wgpu::Error| {
-                if let Ok(mut e) = uncaptured.lock() {
-                    e.get_or_insert(format!("GPU error: {err}"));
-                }
-            }));
-        }
-        let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let source = SHADER
             .replace("__BATCH__", &config.batch.to_string())
@@ -232,16 +205,6 @@ impl Miner {
             ],
         });
 
-        let validation = validation_scope.pop().await;
-        let oom = oom_scope.pop().await;
-        if let Some(e) = validation.or(oom) {
-            let mut msg = e.to_string();
-            for m in module.get_compilation_info().await.messages {
-                msg.push_str(&format!("\n{:?}: {}", m.message_type, m.message));
-            }
-            return Err(MinerError::Device(msg));
-        }
-
         let base = keys::random_scalar().map_err(|e| MinerError::Random(e.to_string()))?;
         let mut miner = Miner {
             device,
@@ -253,7 +216,6 @@ impl Miner {
             results_buf,
             staging_buf,
             params,
-            gpu_error,
             pattern,
             config,
             adapter_info,
@@ -325,13 +287,7 @@ impl Miner {
         encoder.copy_buffer_to_buffer(&self.results_buf, 0, &self.staging_buf, 0, results_size());
         self.queue.submit([encoder.finish()]);
 
-        let words = match self.read_staging().await {
-            Ok(w) => w,
-            Err(e) => return Err(self.take_gpu_error().unwrap_or(e)),
-        };
-        if let Some(e) = self.take_gpu_error() {
-            return Err(e);
-        }
+        let words = self.read_staging().await?;
         let count = words[0];
         let stored = count.min(MAX_RESULTS) as usize;
         let mut out = StepOutput {
@@ -366,14 +322,6 @@ impl Miner {
         }
         self.iterations_done += u64::from(iterations);
         Ok(out)
-    }
-
-    fn take_gpu_error(&self) -> Option<MinerError> {
-        self.gpu_error
-            .lock()
-            .ok()
-            .and_then(|mut e| e.take())
-            .map(MinerError::GpuLost)
     }
 
     async fn read_staging(&self) -> Result<Vec<u32>, MinerError> {

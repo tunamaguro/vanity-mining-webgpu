@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use vanity_core::{FoundKey, KeyFormat, Miner, MinerConfig, MinerError, Pattern, tune_iterations};
+use vanity_core::{FoundKey, KeyFormat, Miner, MinerConfig, Pattern, tune_iterations};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -24,19 +24,6 @@ pub struct WebMiner {
     expected: f64,
     adapter: String,
     description: String,
-}
-
-fn js_error(e: MinerError) -> JsError {
-    let hint = match e {
-        MinerError::GpuLost(_) => {
-            "GPUが応答しなくなりました。詳細設定の「GPUスレッド数」や「1回のGPU実行時間」を減らして、もう一度お試しください。\n"
-        }
-        MinerError::NoAdapter(_) => {
-            "このブラウザではWebGPUのアダプタを取得できませんでした。ブラウザやOSが最新か、WebGPUが有効かを確認してください。\n"
-        }
-        _ => "",
-    };
-    JsError::new(&format!("{hint}{e}"))
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
@@ -105,7 +92,7 @@ impl WebMiner {
         let description = pattern.describe();
         let miner = Miner::new(pattern, MinerConfig { threads, batch })
             .await
-            .map_err(js_error)?;
+            .map_err(|e| JsError::new(&e.to_string()))?;
         let adapter = miner.adapter_info().to_string();
         Ok(WebMiner {
             inner: Rc::new(RefCell::new(Inner {
@@ -146,7 +133,11 @@ impl WebMiner {
                 .map_err(|_| JsError::new("step() is already running"))?;
             let t0 = js_sys::Date::now();
             let iterations = guard.iterations;
-            let out = guard.miner.step(iterations).await.map_err(js_error)?;
+            let out = guard
+                .miner
+                .step(iterations)
+                .await
+                .map_err(|e| JsError::new(&e.to_string()))?;
             let elapsed = (js_sys::Date::now() - t0) / 1000.0;
             guard.iterations = tune_iterations(iterations, elapsed, target_ms / 1000.0);
 

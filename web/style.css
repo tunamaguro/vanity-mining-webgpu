@@ -9,7 +9,7 @@ fieldset label { margin-right: 1.2rem; }
 .grid label { display: flex; flex-direction: column; gap: .25rem; font-weight: 600; }
 input:not([type=radio]) { font: 1rem ui-monospace, monospace; padding: .45rem .5rem; border: 1px solid #8886; border-radius: 4px; }
 .hint { font-size: .8rem; font-weight: normal; opacity: .7; }
-.error { color: #d33; min-height: 1.2em; white-space: pre-wrap; }
+.error { color: #d33; min-height: 1.2em; }
 .notice { background: #f5a62333; border: 1px solid #f5a623; padding: .75rem; border-radius: 6px; }
 details { margin: 1rem 0; }
 .buttons { display: flex; gap: .5rem; }
