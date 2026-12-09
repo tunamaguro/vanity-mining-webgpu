@@ -9,7 +9,12 @@
 //! the GPU, and every [`Search::advance`] moves all lanes on by the same number of keys, so a
 //! lane's key is always [`Search::secret_key`]`(lane, position)`.
 //!
-//! For now the kernel only walks; matching the keys against patterns comes next.
+//! On the way, the GPU checks every key's npub against the [`Patterns`]. It only reports where
+//! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
+//! computes the public key again with k256 and checks the patterns itself before handing the
+//! key out as a [`Found`].
+
+use core::fmt;
 
 use k256::elliptic_curve::group::Curve as _;
 use k256::elliptic_curve::sec1::ToSec1Point;
@@ -19,6 +24,8 @@ use wgpu::util::DeviceExt;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::gpu::Gpu;
+use crate::nip19;
+use crate::pattern::Patterns;
 use crate::shader;
 
 /// Threads per workgroup, as in `@workgroup_size` in `shaders/search.wgsl`.
@@ -28,8 +35,62 @@ pub const WORKGROUP_SIZE: u32 = 64;
 /// 128 MiB that every device can bind as one storage buffer.
 pub const MAX_THREADS: u32 = 1 << 21;
 
+/// The most matches one [`Search::advance`] can report. More than that are counted in
+/// [`Batch::dropped`] but lost.
+pub const HIT_CAPACITY: u32 = 1024;
+
+/// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, group.
+const HIT_WORDS: usize = 3;
+
 /// A point as the shader stores it: the 8 little-endian u32 limbs of x, then those of y.
 pub type PointWords = [u32; 16];
+
+/// A key whose npub matches the patterns, checked on the CPU.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Found {
+    /// The lane it was found in.
+    pub lane: u32,
+    /// How many keys into the lane it was, counted from the start of the search.
+    pub step: u64,
+    /// The index of the first pattern group it satisfies.
+    pub group: usize,
+    /// The secret key as 32 big-endian bytes.
+    pub secret_key: [u8; 32],
+    /// The x-only public key (NIP-01) as 32 big-endian bytes.
+    pub public_key: [u8; 32],
+}
+
+impl Found {
+    pub fn npub(&self) -> String {
+        nip19::npub(&self.public_key)
+    }
+
+    pub fn nsec(&self) -> String {
+        nip19::nsec(&self.secret_key)
+    }
+}
+
+impl fmt::Debug for Found {
+    /// Leaves the secret key out, so it does not end up in logs by accident.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Found")
+            .field("lane", &self.lane)
+            .field("step", &self.step)
+            .field("group", &self.group)
+            .field("npub", &self.npub())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What one [`Search::advance`] found.
+#[derive(Debug, Clone, Default)]
+pub struct Batch {
+    /// The matches, ordered by lane and step.
+    pub found: Vec<Found>,
+    /// Matches the GPU saw but could not report, because more than [`HIT_CAPACITY`] keys
+    /// matched in one dispatch. Only very easy patterns get there.
+    pub dropped: u32,
+}
 
 /// One search: its lanes' current points on the GPU and the pipeline that moves them.
 pub struct Search {
@@ -39,30 +100,33 @@ pub struct Search {
     bind_group: wgpu::BindGroup,
     points: wgpu::Buffer,
     params: wgpu::Buffer,
+    hits: wgpu::Buffer,
+    hits_readback: wgpu::Buffer,
+    patterns: Patterns,
     base: Scalar,
     threads: u32,
     position: u64,
 }
 
 impl Search {
-    /// A search over `threads` lanes from a base key drawn from the operating system's secure
-    /// random number generator.
+    /// A search for `patterns` over `threads` lanes, from a base key drawn from the operating
+    /// system's secure random number generator.
     ///
     /// # Panics
     ///
     /// If the operating system cannot provide random numbers, and as [`Search::new`].
-    pub async fn random(gpu: &Gpu, threads: u32) -> Result<Self> {
+    pub async fn random(gpu: &Gpu, patterns: Patterns, threads: u32) -> Result<Self> {
         let base = NonZeroScalar::generate();
-        Self::new(gpu, *base.as_ref(), threads).await
+        Self::new(gpu, patterns, *base.as_ref(), threads).await
     }
 
-    /// A search over `threads` lanes from the base key `base`.
+    /// A search for `patterns` over `threads` lanes, from the base key `base`.
     ///
     /// # Panics
     ///
     /// If `threads` is 0 or above [`MAX_THREADS`], or if a lane would start at key 0 (mod n),
     /// whose public key is the point at infinity. A random base never does that in practice.
-    pub async fn new(gpu: &Gpu, base: Scalar, threads: u32) -> Result<Self> {
+    pub async fn new(gpu: &Gpu, patterns: Patterns, base: Scalar, threads: u32) -> Result<Self> {
         assert!(
             (1..=MAX_THREADS).contains(&threads),
             "a search needs 1 to {MAX_THREADS} lanes, not {threads}"
@@ -80,8 +144,29 @@ impl Search {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let conditions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("conditions"),
+            contents: &to_bytes(&patterns.to_gpu_words()),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        // The count, then HIT_CAPACITY hits.
+        let hits_size = 4 * (1 + HIT_WORDS as u64 * u64::from(HIT_CAPACITY));
+        let hits = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hits"),
+            size: hits_size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let hits_readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hits readback"),
+            size: hits_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
-        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let layout_entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
@@ -91,26 +176,28 @@ impl Search {
             },
             count: None,
         };
+        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("search"),
             entries: &[
-                buffer(0, wgpu::BufferBindingType::Storage { read_only: false }),
-                buffer(1, wgpu::BufferBindingType::Uniform),
+                layout_entry(0, storage(false)),
+                layout_entry(1, wgpu::BufferBindingType::Uniform),
+                layout_entry(2, storage(true)),
+                layout_entry(3, storage(false)),
             ],
         });
+        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &conditions, &hits]
+            .into_iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("search"),
             layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: points.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: params.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
         let pipeline = create_pipeline(device, &bind_group_layout).await?;
 
@@ -121,6 +208,9 @@ impl Search {
             bind_group,
             points,
             params,
+            hits,
+            hits_readback,
+            patterns,
             base,
             threads,
             position: 0,
@@ -137,16 +227,27 @@ impl Search {
         self.position
     }
 
+    pub fn patterns(&self) -> &Patterns {
+        &self.patterns
+    }
+
     /// The secret key of lane `thread` after `step` keys: k + thread·2^64 + step (mod n).
     pub fn secret_key(&self, thread: u32, step: u64) -> Scalar {
         self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step))
     }
 
-    /// Moves every lane on by `steps` keys. This only queues the work on the GPU.
-    pub fn advance(&mut self, steps: u32) {
-        // Queued writes land before the next submit, so each dispatch sees its own steps.
+    /// Moves every lane on by `steps` keys, waits for the GPU, and returns the keys on the way
+    /// that matched, after checking each of them on the CPU.
+    ///
+    /// The time this takes grows with `threads × steps`. Keep it well under a second or two:
+    /// operating systems reset a GPU that stays busy for too long.
+    pub async fn advance(&mut self, steps: u32) -> Result<Batch> {
+        let start = self.position;
+        // Queued writes land before the next submit, so the dispatch sees both.
         self.queue
             .write_buffer(&self.params, 0, &steps.to_le_bytes());
+        self.queue.write_buffer(&self.hits, 0, &0u32.to_le_bytes());
+
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -154,8 +255,22 @@ impl Search {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.dispatch_workgroups(self.threads.div_ceil(WORKGROUP_SIZE), 1, 1);
         }
+        encoder.copy_buffer_to_buffer(&self.hits, 0, &self.hits_readback, 0, self.hits.size());
         self.queue.submit([encoder.finish()]);
         self.position += u64::from(steps);
+
+        let words = map_read(&self.device, &self.hits_readback).await?;
+        let count = words[0];
+        let stored = count.min(HIT_CAPACITY);
+        let mut found = Vec::with_capacity(stored as usize);
+        for &[lane, step, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize] {
+            found.push(self.check(lane, start + u64::from(step), group as usize)?);
+        }
+        found.sort_by_key(|key| (key.lane, key.step));
+        Ok(Batch {
+            found,
+            dropped: count - stored,
+        })
     }
 
     /// Every lane's current public key, as the shader stores it. Mostly for tests.
@@ -163,13 +278,49 @@ impl Search {
         let words = read_buffer(&self.device, &self.queue, &self.points).await?;
         Ok(words.as_chunks::<16>().0.to_vec())
     }
+
+    /// Turns a hit from the GPU into a key, after checking that its npub really matches.
+    fn check(&self, lane: u32, step: u64, group: usize) -> Result<Found> {
+        let mismatch = |why: String| {
+            Err(Error::new(ErrorKind::GpuMismatch)
+                .with_note(format!("lane {lane}, step {step}, group {group}: {why}")))
+        };
+        if lane >= self.threads || step >= self.position {
+            return mismatch("there is no such key in this search".to_string());
+        }
+        let secret_key = self.secret_key(lane, step);
+        let point = ProjectivePoint::mul_by_generator(&secret_key).to_affine();
+        let Some((public_key, _)) = coordinates(&point) else {
+            return mismatch("the key's public key is the point at infinity".to_string());
+        };
+        let npub = nip19::npub(&public_key);
+        let matched = self.patterns.matching_group(&npub);
+        if matched != Some(group) {
+            return mismatch(format!("{npub} matches group {matched:?} on the CPU"));
+        }
+        Ok(Found {
+            lane,
+            step,
+            group,
+            secret_key: secret_key.to_repr().into(),
+            public_key,
+        })
+    }
 }
 
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
 ) -> Result<wgpu::ComputePipeline> {
-    let source = [shader::U256, shader::FIELD, shader::POINT, shader::SEARCH].join("\n");
+    let source = [
+        shader::U256,
+        shader::FIELD,
+        shader::POINT,
+        shader::NPUB,
+        shader::PATTERN,
+        shader::SEARCH,
+    ]
+    .join("\n");
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("search"),
         bind_group_layouts: &[Some(bind_group_layout)],
@@ -204,23 +355,27 @@ async fn create_pipeline(
     Ok(pipeline)
 }
 
-/// Copies `buffer` into a mappable one and reads it as u32 words.
+/// Copies `buffer` into a new mappable buffer and reads it as u32 words.
 async fn read_buffer(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
 ) -> Result<Vec<u32>> {
-    let size = buffer.size();
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
-        size,
+        size: buffer.size(),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
     queue.submit([encoder.finish()]);
+    map_read(device, &staging).await
+}
 
+/// Waits for the work already submitted, then reads the mappable buffer `staging` as u32
+/// words and unmaps it again.
+async fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<Vec<u32>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     staging
         .slice(..)
@@ -228,7 +383,7 @@ async fn read_buffer(
             // The receiver only goes away if this function has already returned an error.
             let _ = sender.send(result);
         });
-    // Natively this blocks until the copy is done and the callback above has run.
+    // Natively this blocks until the GPU is done and the callback above has run.
     // TODO(web): poll does not block in the browser; this needs to await the callback there.
     if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
         return Err(Error::foreign(ErrorKind::Readback, error));
@@ -241,16 +396,18 @@ async fn read_buffer(
                 .with_note("the buffer was still not mapped after waiting for the GPU"));
         }
     }
-    let view = match staging.slice(..).get_mapped_range() {
-        Ok(view) => view,
-        Err(error) => return Err(Error::foreign(ErrorKind::Readback, error)),
+    let words = {
+        let view = match staging.slice(..).get_mapped_range() {
+            Ok(view) => view,
+            Err(error) => return Err(Error::foreign(ErrorKind::Readback, error)),
+        };
+        view.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect()
     };
-    let words = view
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word))
-        .collect();
+    staging.unmap();
     Ok(words)
 }
 
@@ -278,10 +435,18 @@ fn start_points(base: &Scalar, threads: u32) -> Vec<PointWords> {
         .collect()
 }
 
+/// x and y as 32 big-endian bytes each, or `None` for the point at infinity.
+fn coordinates(point: &AffinePoint) -> Option<([u8; 32], [u8; 32])> {
+    let encoded = point.to_sec1_point(false);
+    Some((
+        encoded.x()?.as_slice().try_into().ok()?,
+        encoded.y()?.as_slice().try_into().ok()?,
+    ))
+}
+
 /// The point as the shader stores it, or `None` for the point at infinity.
 fn point_words(point: &AffinePoint) -> Option<PointWords> {
-    let encoded = point.to_sec1_point(false);
-    let (x, y) = (encoded.x()?, encoded.y()?);
+    let (x, y) = coordinates(point)?;
     let mut words = [0; 16];
     for j in 0..8 {
         // Limb j is the j-th group of 4 bytes counting from the end of the big-endian bytes.

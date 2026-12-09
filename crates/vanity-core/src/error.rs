@@ -30,6 +30,9 @@ pub enum ErrorKind {
     Readback,
     /// A search pattern cannot be used; the note says why.
     InvalidPattern,
+    /// The GPU reported a match that the CPU's check rejected, which means a bug in the shader
+    /// or a misbehaving GPU.
+    GpuMismatch,
 }
 
 impl fmt::Display for ErrorKind {
@@ -40,6 +43,7 @@ impl fmt::Display for ErrorKind {
             Self::ShaderRejected => "the GPU rejected the search shader",
             Self::Readback => "could not read results back from the GPU",
             Self::InvalidPattern => "invalid pattern",
+            Self::GpuMismatch => "the GPU reported a key that the CPU check rejected",
         })
     }
 }
