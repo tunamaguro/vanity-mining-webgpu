@@ -94,6 +94,7 @@ fn measure(
     threads: u32,
     options: &Options,
 ) -> Option<(f64, Duration)> {
+    let created = Instant::now();
     let mut search = pollster::block_on(Search::with_batch(
         gpu,
         patterns.clone(),
@@ -106,7 +107,9 @@ fn measure(
     // Drivers may finish compiling the pipeline on its first uses (the Intel iGPU takes a few
     // dispatches to reach full speed), so the first dispatches are not timed. The second one bounds the dispatch time: a single round must stay well clear of the
     // operating system's GPU timeout.
-    for _ in 0..3 {
+    advance(&mut search, 1);
+    let ready = created.elapsed();
+    for _ in 0..2 {
         advance(&mut search, 1);
     }
     let started = Instant::now();
@@ -144,11 +147,13 @@ fn measure(
     let median = rates[rates.len() / 2];
     let list: Vec<String> = rates.iter().map(|r| format!("{:.3}", r / 1e6)).collect();
     println!(
-        "threads {threads:>8} batch {:>4} rounds {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB",
+        "threads {threads:>8} batch {:>4} rounds {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB, \
+         first dispatch after {:.2} s",
         options.batch,
         median / 1e6,
         list.join(", "),
         search.buffer_bytes() as f64 / (1 << 20) as f64,
+        ready.as_secs_f64(),
     );
     Some((median, one))
 }
