@@ -21,7 +21,6 @@ const TARGET_DISPATCH_MS = 200;
 /** Upper limit for the keys per lane in one dispatch, whatever the timing says. */
 const MAX_STEPS = 1 << 16;
 const PROGRESS_EVERY_MS = 500;
-const DEFAULT_THREADS = 65536;
 
 const NPUB_PREFIX = "npub1";
 
@@ -159,7 +158,7 @@ function checkGroups() {
   return complete ? texts : null;
 }
 
-/** Re-checks the patterns, updates the estimate and the Start button, and saves the URL. */
+/** Re-checks the patterns and updates the estimate and the Start button. */
 function update() {
   const texts = ready ? checkGroups() : null;
   let estimate = "";
@@ -176,47 +175,6 @@ function update() {
   }
   $("estimate").textContent = estimate;
   $("start").disabled = !texts || running !== null;
-  saveToUrl();
-}
-
-// ---------------------------------------------------------------------------------------------
-// Settings in the URL, so a search can be bookmarked or shared: ?p=prefix:zap,suffix:xyz&p=...
-
-function loadFromUrl() {
-  const params = new URLSearchParams(location.search);
-  const loaded = params
-    .getAll("p")
-    .map((group) =>
-      group
-        .split(",")
-        .map((part) => {
-          const [kind, ...rest] = part.split(":");
-          return KINDS.includes(kind) ? { kind, text: rest.join(":") } : null;
-        })
-        .filter(Boolean),
-    )
-    .filter((group) => group.length > 0);
-  if (loaded.length > 0) groups = loaded;
-  if (params.get("format") === "hex") $("format").value = "hex";
-  const count = parseInt(params.get("n"), 10);
-  if (count >= 1) $("count").value = String(count);
-  const threads = parseInt(params.get("threads"), 10);
-  if (threads >= 1) $("threads").value = String(threads);
-}
-
-function saveToUrl() {
-  const params = new URLSearchParams();
-  for (const group of groups) {
-    const conditions = group.filter((c) => c.text.trim() !== "");
-    if (conditions.length > 0) {
-      params.append("p", conditions.map((c) => `${c.kind}:${c.text.trim()}`).join(","));
-    }
-  }
-  if ($("format").value !== "npub") params.set("format", $("format").value);
-  if ($("count").value !== "1") params.set("n", $("count").value);
-  if ($("threads").value !== String(DEFAULT_THREADS)) params.set("threads", $("threads").value);
-  const query = params.toString();
-  history.replaceState(null, "", query ? `?${query}` : location.pathname);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -477,14 +435,12 @@ function hex(bytes) {
 // Start-up
 
 async function main() {
-  loadFromUrl();
   renderGroups();
   $("add-group").addEventListener("click", () => {
     groups.push([{ kind: "contains", text: "" }]);
     renderGroups();
     focusText(groups.length - 1, 0);
   });
-  for (const id of ["format", "count", "threads"]) $(id).addEventListener("input", update);
   $("start").addEventListener("click", search);
   $("stop").addEventListener("click", () => {
     if (running) running.stop = true;

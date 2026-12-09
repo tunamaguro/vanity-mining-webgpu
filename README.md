@@ -8,7 +8,6 @@ https://tunamaguro.github.io/vanity-mining-webgpu/
 
 - WebGPU に対応したブラウザ (最近の Chrome・Edge・Safari など) で開いてください
 - 鍵はブラウザの中だけで作られ、どこにも送られません
-- パターンと設定は URL に入るので、そのままブックマークや共有ができます
 
 ## コマンドライン版
 
