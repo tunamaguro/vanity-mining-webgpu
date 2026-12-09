@@ -70,8 +70,9 @@ const HEADER: &str = "\
 // lower, twice. The carries run in a few independent stretches whose carry-outs are added
 // afterwards, so no chain of dependent instructions runs across all the limbs. fe_mul gets the
 // columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
-// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub work limb by limb (fe_sub adds a
-// multiple of p first so that no limb goes below zero) and pass every limb's carry one limb up.
+// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
+// limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
+// half of a word borrows from the other), then pass every limb's carry one limb up.
 ";
 
 /// A WGSL expression and an upper bound of its value.
@@ -443,6 +444,7 @@ fn reduce(b: &mut Body, c: &[V]) -> Vec<V> {
         k += 1;
         assert!(k < N, "the ripple has to stop before the top limb");
     }
+
     r
 }
 
@@ -561,13 +563,45 @@ fn fe_sqr(bounds: &[u64; N]) -> Generated {
     }
 }
 
+/// Binds `let w{w} = words[w];` for words whose 16-bit halves are limbs 2w and 2w + 1, up to
+/// `max[2w]` and `max[2w + 1]` (neither half may carry or borrow into the other), and returns
+/// the limbs unpacked (`s{k}`).
+fn unpack_words(b: &mut Body, words: &[String], max: &[u64; N]) -> Vec<V> {
+    let mut limbs = Vec::new();
+    for (w, e) in words.iter().enumerate() {
+        let word = format!("w{w}");
+        let _ = writeln!(b.out, "    let {word} = {e};");
+        for half in 0..2 {
+            let k = 2 * w + half;
+            assert!(max[k] <= 0xffff, "limb {k} of {word} can pass 16 bits");
+            let e = if half == 0 {
+                format!("{word} & 0xffffu")
+            } else {
+                format!("{word} >> 16u")
+            };
+            limbs.push(b.bind(format!("s{k}"), V { e, max: max[k] }));
+        }
+    }
+    limbs
+}
+
+/// The words of `limbs` (each below 2^16) as u32 literals.
+fn packed_literals(limbs: &[u64; N]) -> Vec<String> {
+    limbs
+        .chunks(2)
+        .map(|pair| {
+            assert!(pair.iter().all(|&l| l <= 0xffff));
+            format!("{:#x}u", pair[0] | (pair[1] << 16))
+        })
+        .collect()
+}
+
 fn fe_add(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
-    let x = param(&mut b, "a", bounds);
-    let y = param(&mut b, "b", bounds);
-    let s: Vec<V> = (0..N)
-        .map(|k| b.bind(format!("s{k}"), add(&[x[k].clone(), y[k].clone()])))
-        .collect();
+    // Word by word: each half is the sum of two limbs, which stays below 2^16.
+    let words: Vec<String> = (0..WORDS).map(|w| format!("a[{w}] + b[{w}]")).collect();
+    let max: [u64; N] = std::array::from_fn(|k| 2 * bounds[k]);
+    let s = unpack_words(&mut b, &words, &max);
     let r = spread(&mut b, &s);
     ret(&mut b, &r);
     Generated {
@@ -582,23 +616,20 @@ fn fe_add(bounds: &[u64; N]) -> Generated {
 fn fe_sub(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let d = sub_offset(bounds);
-    let x = param(&mut b, "a", bounds);
-    let y = param(&mut b, "b", bounds);
-    let s: Vec<V> = (0..N)
-        .map(|k| {
-            let v = V {
-                e: format!("{} + {}u - {}", x[k].e, d[k], y[k].e),
-                max: x[k].max + d[k],
-            };
-            b.bind(format!("s{k}"), v)
-        })
+    // Word by word: each limb of d is at least the bound of b's limb, so no half goes below
+    // zero (or borrows from the other), and a + d stays below 2^16 in each half.
+    let offsets = packed_literals(&d);
+    let words: Vec<String> = (0..WORDS)
+        .map(|w| format!("a[{w}] + {} - b[{w}]", offsets[w]))
         .collect();
+    let max: [u64; N] = std::array::from_fn(|k| bounds[k] + d[k]);
+    let s = unpack_words(&mut b, &words, &max);
     let r = spread(&mut b, &s);
     ret(&mut b, &r);
     Generated {
         wgsl: format!(
-            "// (a - b) mod p. Adds a multiple of p limb by limb first (each limb of it at least the\n\
-             // bound of that limb), so that no limb goes below zero.\n\
+            "// (a - b) mod p. Adds a multiple of p first (each limb of it at least the bound of\n\
+             // that limb), so that no limb goes below zero.\n\
              fn fe_sub(a: Fe, b: Fe) -> Fe {{\n{}}}\n",
             b.out
         ),

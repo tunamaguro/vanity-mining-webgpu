@@ -28,8 +28,9 @@
 // lower, twice. The carries run in a few independent stretches whose carry-outs are added
 // afterwards, so no chain of dependent instructions runs across all the limbs. fe_mul gets the
 // columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
-// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub work limb by limb (fe_sub adds a
-// multiple of p first so that no limb goes below zero) and pass every limb's carry one limb up.
+// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
+// limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
+// half of a word borrows from the other), then pass every limb's carry one limb up.
 //
 // Limb bounds (limb 0 first):
 //     8191, 8197, 10242, 8194, 8194, 8194, 8194, 8194, 8194, 8194
@@ -658,66 +659,36 @@ fn fe_sqr(a: Fe) -> Fe {
 
 // (a + b) mod p.
 fn fe_add(a: Fe, b: Fe) -> Fe {
-    let a0 = a[0] & 0xffffu;
-    let a1 = a[0] >> 16u;
-    let a2 = a[1] & 0xffffu;
-    let a3 = a[1] >> 16u;
-    let a4 = a[2] & 0xffffu;
-    let a5 = a[2] >> 16u;
-    let a6 = a[3] & 0xffffu;
-    let a7 = a[3] >> 16u;
-    let a8 = a[4] & 0xffffu;
-    let a9 = a[4] >> 16u;
-    let a10 = a[5] & 0xffffu;
-    let a11 = a[5] >> 16u;
-    let a12 = a[6] & 0xffffu;
-    let a13 = a[6] >> 16u;
-    let a14 = a[7] & 0xffffu;
-    let a15 = a[7] >> 16u;
-    let a16 = a[8] & 0xffffu;
-    let a17 = a[8] >> 16u;
-    let a18 = a[9] & 0xffffu;
-    let a19 = a[9] >> 16u;
-    let b0 = b[0] & 0xffffu;
-    let b1 = b[0] >> 16u;
-    let b2 = b[1] & 0xffffu;
-    let b3 = b[1] >> 16u;
-    let b4 = b[2] & 0xffffu;
-    let b5 = b[2] >> 16u;
-    let b6 = b[3] & 0xffffu;
-    let b7 = b[3] >> 16u;
-    let b8 = b[4] & 0xffffu;
-    let b9 = b[4] >> 16u;
-    let b10 = b[5] & 0xffffu;
-    let b11 = b[5] >> 16u;
-    let b12 = b[6] & 0xffffu;
-    let b13 = b[6] >> 16u;
-    let b14 = b[7] & 0xffffu;
-    let b15 = b[7] >> 16u;
-    let b16 = b[8] & 0xffffu;
-    let b17 = b[8] >> 16u;
-    let b18 = b[9] & 0xffffu;
-    let b19 = b[9] >> 16u;
-    let s0 = a0 + b0;
-    let s1 = a1 + b1;
-    let s2 = a2 + b2;
-    let s3 = a3 + b3;
-    let s4 = a4 + b4;
-    let s5 = a5 + b5;
-    let s6 = a6 + b6;
-    let s7 = a7 + b7;
-    let s8 = a8 + b8;
-    let s9 = a9 + b9;
-    let s10 = a10 + b10;
-    let s11 = a11 + b11;
-    let s12 = a12 + b12;
-    let s13 = a13 + b13;
-    let s14 = a14 + b14;
-    let s15 = a15 + b15;
-    let s16 = a16 + b16;
-    let s17 = a17 + b17;
-    let s18 = a18 + b18;
-    let s19 = a19 + b19;
+    let w0 = a[0] + b[0];
+    let s0 = w0 & 0xffffu;
+    let s1 = w0 >> 16u;
+    let w1 = a[1] + b[1];
+    let s2 = w1 & 0xffffu;
+    let s3 = w1 >> 16u;
+    let w2 = a[2] + b[2];
+    let s4 = w2 & 0xffffu;
+    let s5 = w2 >> 16u;
+    let w3 = a[3] + b[3];
+    let s6 = w3 & 0xffffu;
+    let s7 = w3 >> 16u;
+    let w4 = a[4] + b[4];
+    let s8 = w4 & 0xffffu;
+    let s9 = w4 >> 16u;
+    let w5 = a[5] + b[5];
+    let s10 = w5 & 0xffffu;
+    let s11 = w5 >> 16u;
+    let w6 = a[6] + b[6];
+    let s12 = w6 & 0xffffu;
+    let s13 = w6 >> 16u;
+    let w7 = a[7] + b[7];
+    let s14 = w7 & 0xffffu;
+    let s15 = w7 >> 16u;
+    let w8 = a[8] + b[8];
+    let s16 = w8 & 0xffffu;
+    let s17 = w8 >> 16u;
+    let w9 = a[9] + b[9];
+    let s18 = w9 & 0xffffu;
+    let s19 = w9 >> 16u;
     let top = s19 >> 13u;
     let r0 = (s0 & 8191u) + top * 15632u;
     let r1 = (s1 & 8191u) + (s0 >> 13u);
@@ -744,69 +715,39 @@ fn fe_add(a: Fe, b: Fe) -> Fe {
     return Fe(q0 | (q1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (r7 << 16u), r8 | (r9 << 16u), r10 | (r11 << 16u), r12 | (r13 << 16u), r14 | (r15 << 16u), r16 | (r17 << 16u), r18 | (r19 << 16u));
 }
 
-// (a - b) mod p. Adds a multiple of p limb by limb first (each limb of it at least the
-// bound of that limb), so that no limb goes below zero.
+// (a - b) mod p. Adds a multiple of p first (each limb of it at least the bound of
+// that limb), so that no limb goes below zero.
 fn fe_sub(a: Fe, b: Fe) -> Fe {
-    let a0 = a[0] & 0xffffu;
-    let a1 = a[0] >> 16u;
-    let a2 = a[1] & 0xffffu;
-    let a3 = a[1] >> 16u;
-    let a4 = a[2] & 0xffffu;
-    let a5 = a[2] >> 16u;
-    let a6 = a[3] & 0xffffu;
-    let a7 = a[3] >> 16u;
-    let a8 = a[4] & 0xffffu;
-    let a9 = a[4] >> 16u;
-    let a10 = a[5] & 0xffffu;
-    let a11 = a[5] >> 16u;
-    let a12 = a[6] & 0xffffu;
-    let a13 = a[6] >> 16u;
-    let a14 = a[7] & 0xffffu;
-    let a15 = a[7] >> 16u;
-    let a16 = a[8] & 0xffffu;
-    let a17 = a[8] >> 16u;
-    let a18 = a[9] & 0xffffu;
-    let a19 = a[9] >> 16u;
-    let b0 = b[0] & 0xffffu;
-    let b1 = b[0] >> 16u;
-    let b2 = b[1] & 0xffffu;
-    let b3 = b[1] >> 16u;
-    let b4 = b[2] & 0xffffu;
-    let b5 = b[2] >> 16u;
-    let b6 = b[3] & 0xffffu;
-    let b7 = b[3] >> 16u;
-    let b8 = b[4] & 0xffffu;
-    let b9 = b[4] >> 16u;
-    let b10 = b[5] & 0xffffu;
-    let b11 = b[5] >> 16u;
-    let b12 = b[6] & 0xffffu;
-    let b13 = b[6] >> 16u;
-    let b14 = b[7] & 0xffffu;
-    let b15 = b[7] >> 16u;
-    let b16 = b[8] & 0xffffu;
-    let b17 = b[8] >> 16u;
-    let b18 = b[9] & 0xffffu;
-    let b19 = b[9] >> 16u;
-    let s0 = a0 + 16159u - b0;
-    let s1 = a1 + 16380u - b1;
-    let s2 = a2 + 15294u - b2;
-    let s3 = a3 + 16382u - b3;
-    let s4 = a4 + 16382u - b4;
-    let s5 = a5 + 16382u - b5;
-    let s6 = a6 + 16382u - b6;
-    let s7 = a7 + 16382u - b7;
-    let s8 = a8 + 16382u - b8;
-    let s9 = a9 + 16382u - b9;
-    let s10 = a10 + 16382u - b10;
-    let s11 = a11 + 16382u - b11;
-    let s12 = a12 + 16382u - b12;
-    let s13 = a13 + 16382u - b13;
-    let s14 = a14 + 16382u - b14;
-    let s15 = a15 + 16382u - b15;
-    let s16 = a16 + 16382u - b16;
-    let s17 = a17 + 16382u - b17;
-    let s18 = a18 + 16382u - b18;
-    let s19 = a19 + 8702u - b19;
+    let w0 = a[0] + 0x3ffc3f1fu - b[0];
+    let s0 = w0 & 0xffffu;
+    let s1 = w0 >> 16u;
+    let w1 = a[1] + 0x3ffe3bbeu - b[1];
+    let s2 = w1 & 0xffffu;
+    let s3 = w1 >> 16u;
+    let w2 = a[2] + 0x3ffe3ffeu - b[2];
+    let s4 = w2 & 0xffffu;
+    let s5 = w2 >> 16u;
+    let w3 = a[3] + 0x3ffe3ffeu - b[3];
+    let s6 = w3 & 0xffffu;
+    let s7 = w3 >> 16u;
+    let w4 = a[4] + 0x3ffe3ffeu - b[4];
+    let s8 = w4 & 0xffffu;
+    let s9 = w4 >> 16u;
+    let w5 = a[5] + 0x3ffe3ffeu - b[5];
+    let s10 = w5 & 0xffffu;
+    let s11 = w5 >> 16u;
+    let w6 = a[6] + 0x3ffe3ffeu - b[6];
+    let s12 = w6 & 0xffffu;
+    let s13 = w6 >> 16u;
+    let w7 = a[7] + 0x3ffe3ffeu - b[7];
+    let s14 = w7 & 0xffffu;
+    let s15 = w7 >> 16u;
+    let w8 = a[8] + 0x3ffe3ffeu - b[8];
+    let s16 = w8 & 0xffffu;
+    let s17 = w8 >> 16u;
+    let w9 = a[9] + 0x21fe3ffeu - b[9];
+    let s18 = w9 & 0xffffu;
+    let s19 = w9 >> 16u;
     let top = s19 >> 13u;
     let r0 = (s0 & 8191u) + top * 15632u;
     let r1 = (s1 & 8191u) + (s0 >> 13u);
