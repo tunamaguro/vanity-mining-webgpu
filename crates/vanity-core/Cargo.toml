@@ -6,9 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+k256.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
 pollster.workspace = true
 num-bigint.workspace = true
-k256.workspace = true

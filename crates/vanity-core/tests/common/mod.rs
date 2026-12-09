@@ -5,6 +5,9 @@
 
 use std::sync::OnceLock;
 
+use k256::elliptic_curve::PrimeField;
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::{FieldBytes, ProjectivePoint, Scalar};
 use num_bigint::BigUint;
 use vanity_core::gpu::Gpu;
 use wgpu::util::DeviceExt;
@@ -15,6 +18,9 @@ pub const WORKGROUP_SIZE: u32 = 64;
 
 /// A 256-bit number as 8 little-endian u32 limbs, as in `shaders/u256.wgsl`.
 pub type U256 = [u32; 8];
+
+/// A point as the shaders store it: the limbs of x, then the limbs of y.
+pub type PointWords = [u32; 16];
 
 /// secp256k1's field prime p = 2^256 - 2^32 - 977.
 pub const P: U256 = [
@@ -252,6 +258,65 @@ pub fn check_with(
             describe(i, case(expected, i, words), case(got, i, words)),
         );
     }
+}
+
+/// Like [`check`] for kernels that write one point (16 words) per case; `inputs[i]` describes
+/// case i.
+pub fn check_points(name: &str, got: &[u32], expected: &[PointWords], inputs: &[String]) {
+    let point = |words: &[u32]| {
+        format!(
+            "x {}\n             y {}",
+            hex(&words[..8]),
+            hex(&words[8..])
+        )
+    };
+    check_with(
+        name,
+        got,
+        expected.as_flattened(),
+        16,
+        |i, expected, got| {
+            format!(
+                "  input    = {}\n  expected = {}\n  got      = {}",
+                inputs[i],
+                point(expected),
+                point(got),
+            )
+        },
+    );
+}
+
+/// The number of points on secp256k1 (the order of G).
+pub fn order() -> BigUint {
+    BigUint::parse_bytes(
+        b"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+        16,
+    )
+    .unwrap()
+}
+
+/// k as a k256 scalar; k must be below n.
+pub fn scalar(k: &BigUint) -> Scalar {
+    let digits = k.to_bytes_be();
+    let mut bytes = [0u8; 32];
+    bytes[32 - digits.len()..].copy_from_slice(&digits);
+    Scalar::from_repr(FieldBytes::from(bytes)).expect("scalar below n")
+}
+
+/// k·G; k must be in [1, n).
+pub fn point(k: &BigUint) -> ProjectivePoint {
+    ProjectivePoint::mul_by_generator(&scalar(k))
+}
+
+/// The point as the shaders store it: the limbs of x, then the limbs of y.
+pub fn point_words(point: &ProjectivePoint) -> PointWords {
+    let encoded = point.to_affine().to_sec1_point(false);
+    let x: U256 = limbs(&BigUint::from_bytes_be(encoded.x().expect("not infinity")));
+    let y: U256 = limbs(&BigUint::from_bytes_be(encoded.y().expect("uncompressed")));
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&x);
+    out[8..].copy_from_slice(&y);
+    out
 }
 
 pub fn hex(words: &[u32]) -> String {

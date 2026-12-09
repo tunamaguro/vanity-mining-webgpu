@@ -7,24 +7,19 @@
 
 mod common;
 
-use common::{SplitMix64, U256, big, check_with, hex, limbs};
-use k256::elliptic_curve::PrimeField;
-use k256::elliptic_curve::sec1::ToSec1Point;
-use k256::{FieldBytes, ProjectivePoint, Scalar};
+use common::{PointWords, SplitMix64, big, check_points, order, point, point_words};
+use k256::ProjectivePoint;
 use num_bigint::BigUint;
 use vanity_core::shader;
 
 const KERNELS: &str = include_str!("shaders/point_test.wgsl");
-
-/// A point as the shader stores it: the limbs of x, then the limbs of y.
-type Words = [u32; 16];
 
 #[test]
 fn generator() {
     let Some(got) = run("test_generator", 1, &[], &[]) else {
         return;
     };
-    let expected = words(&ProjectivePoint::GENERATOR);
+    let expected = point_words(&ProjectivePoint::GENERATOR);
     check_points("generator", &got, &[expected], &["G from k256".to_string()]);
 }
 
@@ -45,14 +40,20 @@ fn point_add() {
         scalars.push((random_scalar(&mut rng), random_scalar(&mut rng)));
     }
 
-    let ps: Vec<Words> = scalars.iter().map(|(a, _)| words(&point(a))).collect();
-    let qs: Vec<Words> = scalars.iter().map(|(_, b)| words(&point(b))).collect();
+    let ps: Vec<PointWords> = scalars
+        .iter()
+        .map(|(a, _)| point_words(&point(a)))
+        .collect();
+    let qs: Vec<PointWords> = scalars
+        .iter()
+        .map(|(_, b)| point_words(&point(b)))
+        .collect();
     let Some(got) = run("test_point_add", scalars.len(), &ps, &qs) else {
         return;
     };
-    let expected: Vec<Words> = scalars
+    let expected: Vec<PointWords> = scalars
         .iter()
-        .map(|(a, b)| words(&(point(a) + point(b))))
+        .map(|(a, b)| point_words(&(point(a) + point(b))))
         .collect();
     let inputs: Vec<String> = scalars
         .iter()
@@ -69,17 +70,20 @@ fn point_double() {
         scalars.push(random_scalar(&mut rng));
     }
 
-    let ps: Vec<Words> = scalars.iter().map(|a| words(&point(a))).collect();
+    let ps: Vec<PointWords> = scalars.iter().map(|a| point_words(&point(a))).collect();
     let Some(got) = run("test_point_double", scalars.len(), &ps, &[]) else {
         return;
     };
-    let expected: Vec<Words> = scalars.iter().map(|a| words(&point(a).double())).collect();
+    let expected: Vec<PointWords> = scalars
+        .iter()
+        .map(|a| point_words(&point(a).double()))
+        .collect();
     let inputs: Vec<String> = scalars.iter().map(|a| format!("p = {a:#x}·G")).collect();
     check_points("point_double", &got, &expected, &inputs);
 }
 
 /// Runs a kernel over `cases` points. Inputs a kernel does not use may be empty.
-fn run(entry_point: &str, cases: usize, ps: &[Words], qs: &[Words]) -> Option<Vec<u32>> {
+fn run(entry_point: &str, cases: usize, ps: &[PointWords], qs: &[PointWords]) -> Option<Vec<u32>> {
     let gpu = common::gpu()?;
     let source = [shader::U256, shader::FIELD, shader::POINT, KERNELS].join("\n");
     // Every binding needs a buffer, even one the kernel ignores.
@@ -101,39 +105,6 @@ fn run(entry_point: &str, cases: usize, ps: &[Words], qs: &[Words]) -> Option<Ve
     ))
 }
 
-fn check_points(name: &str, got: &[u32], expected: &[Words], inputs: &[String]) {
-    let point = |words: &[u32]| {
-        format!(
-            "x {}\n             y {}",
-            hex(&words[..8]),
-            hex(&words[8..])
-        )
-    };
-    check_with(
-        name,
-        got,
-        expected.as_flattened(),
-        16,
-        |i, expected, got| {
-            format!(
-                "  input    = {}\n  expected = {}\n  got      = {}",
-                inputs[i],
-                point(expected),
-                point(got),
-            )
-        },
-    );
-}
-
-/// The number of points on secp256k1 (the order of G).
-fn order() -> BigUint {
-    BigUint::parse_bytes(
-        b"fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
-        16,
-    )
-    .unwrap()
-}
-
 /// Scalars in [1, n) that tend to find mistakes: tiny ones, powers of two, and ones near n
 /// (whose points are the negatives of tiny ones).
 fn edge_scalars() -> Vec<BigUint> {
@@ -147,25 +118,4 @@ fn edge_scalars() -> Vec<BigUint> {
 
 fn random_scalar(rng: &mut SplitMix64) -> BigUint {
     big(&rng.u256()) % (order() - 1u8) + 1u8
-}
-
-fn scalar(k: &BigUint) -> Scalar {
-    let digits = k.to_bytes_be();
-    let mut bytes = [0u8; 32];
-    bytes[32 - digits.len()..].copy_from_slice(&digits);
-    Scalar::from_repr(FieldBytes::from(bytes)).expect("scalar below n")
-}
-
-fn point(k: &BigUint) -> ProjectivePoint {
-    ProjectivePoint::mul_by_generator(&scalar(k))
-}
-
-fn words(point: &ProjectivePoint) -> Words {
-    let encoded = point.to_affine().to_sec1_point(false);
-    let x: U256 = limbs(&BigUint::from_bytes_be(encoded.x().expect("not infinity")));
-    let y: U256 = limbs(&BigUint::from_bytes_be(encoded.y().expect("uncompressed")));
-    let mut out = [0; 16];
-    out[..8].copy_from_slice(&x);
-    out[8..].copy_from_slice(&y);
-    out
 }

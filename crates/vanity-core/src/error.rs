@@ -24,6 +24,10 @@ pub enum ErrorKind {
     AdapterNotFound,
     /// The GPU device could not be opened.
     DeviceUnavailable,
+    /// wgpu or the driver would not compile the search shader.
+    ShaderRejected,
+    /// Results could not be copied back from the GPU.
+    Readback,
 }
 
 impl fmt::Display for ErrorKind {
@@ -31,6 +35,8 @@ impl fmt::Display for ErrorKind {
         f.write_str(match self {
             Self::AdapterNotFound => "no usable GPU adapter",
             Self::DeviceUnavailable => "could not open the GPU device",
+            Self::ShaderRejected => "the GPU rejected the search shader",
+            Self::Readback => "could not read results back from the GPU",
         })
     }
 }

@@ -13,3 +13,6 @@ pub const FIELD: &str = include_str!("shaders/field.wgsl");
 /// Points on secp256k1 (`Point`, `G`, `point_add`, `point_double`).
 /// Goes after [`U256`] and [`FIELD`].
 pub const POINT: &str = include_str!("shaders/point.wgsl");
+
+/// The key search kernel (`search`). Goes after [`U256`], [`FIELD`] and [`POINT`].
+pub const SEARCH: &str = include_str!("shaders/search.wgsl");
