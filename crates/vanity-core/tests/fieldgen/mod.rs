@@ -66,10 +66,10 @@ const HEADER: &str = "\
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
 // multiplied by 15632 and added 20 limbs lower, and shifted left by 10 and added 18 limbs
 // lower, twice. The carries run in a few independent stretches whose carry-outs are added
-// afterwards, so no chain of dependent instructions runs across all the limbs. fe_sqr uses
-// a_i * a_j = a_j * a_i to need only 210 partial products instead of 400. fe_add and fe_sub
-// work limb by limb (fe_sub adds a multiple of p first so that no limb goes below zero) and
-// pass every limb's carry one limb up.
+// afterwards, so no chain of dependent instructions runs across all the limbs. fe_mul gets the
+// columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
+// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub work limb by limb (fe_sub adds a
+// multiple of p first so that no limb goes below zero) and pass every limb's carry one limb up.
 ";
 
 /// A WGSL expression and an upper bound of its value.
@@ -156,6 +156,18 @@ impl Body {
         }
     }
 
+    /// `let name = v;` for a value that is allowed to wrap mod 2^32: the result is unbounded,
+    /// and only good for computing something whose true value is known to be below 2^32.
+    fn bind_wrapping(&mut self, name: impl Into<String>, v: V) -> V {
+        let name = name.into();
+        let e = strip_parens(&v.e);
+        let _ = writeln!(self.out, "    let {name} = {e};");
+        V {
+            e: name,
+            max: u64::MAX,
+        }
+    }
+
     fn comment(&mut self, text: &str) {
         for line in text.lines() {
             let _ = writeln!(self.out, "    // {line}");
@@ -213,17 +225,110 @@ fn ret(b: &mut Body, limbs: &[V]) {
     let _ = writeln!(b.out, "    return Fe({});", words.join(", "));
 }
 
-/// The 39 column sums of a · b.
-fn mul_columns(b: &mut Body, x: &[V], y: &[V]) -> Vec<V> {
-    b.comment("The 39 columns of the schoolbook product.");
-    (0..2 * N - 1)
-        .map(|k| {
-            let terms: Vec<V> = (0..N)
-                .filter(|&i| k >= i && k - i < N)
-                .map(|i| mul(&x[i], &y[k - i]))
-                .collect();
-            b.bind(format!("c{k}"), add(&terms))
-        })
+/// The 39 column sums of a · b (the schoolbook columns c_k = sum of a_i · b_j over i + j = k),
+/// with one level of Karatsuba: with a = a0 + a1 · 2^130
+/// (limbs 0..9 and 10..19) and b the same,
+///
+///     a · b = z0 + z1 · 2^130 + z2 · 2^260,  z0 = a0 · b0,  z2 = a1 · b1,
+///     z1 = a0 · b1 + a1 · b0 = (a0 + a1) · (b0 + b1) - z0 - z2,
+///
+/// so 300 partial products instead of 400. The columns of (a0 + a1) · (b0 + b1) can pass 2^32;
+/// they are only used for z1, whose columns cannot, so they are taken mod 2^32 (u32 arithmetic
+/// wraps) and z1 still comes out exact.
+///
+/// The sums a0 + a1 and b0 + b1 are added on the packed words: no half of a word passes 2^16,
+/// so 5 additions make all 10 limbs of a sum, which unpack like any other limbs.
+fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V])) -> Vec<V> {
+    const H: usize = N / 2;
+    let packed_sum = |b: &mut Body, word: &str, x: &[V]| -> Vec<V> {
+        let mut limbs = Vec::new();
+        for w in 0..H / 2 {
+            let sum = format!("s{word}{w}");
+            let _ = writeln!(
+                b.out,
+                "    let {sum} = {word}[{w}] + {word}[{}];",
+                w + H / 2
+            );
+            for half in 0..2 {
+                let k = 2 * w + half;
+                let max = x[k].max + x[H + k].max;
+                assert!(
+                    max <= 0xffff,
+                    "the halves of {sum} can carry into each other"
+                );
+                let e = if half == 0 {
+                    format!("{sum} & 0xffffu")
+                } else {
+                    format!("{sum} >> 16u")
+                };
+                limbs.push(b.bind(format!("{sum}_{half}"), V { e, max }));
+            }
+        }
+        limbs
+    };
+    b.comment("Karatsuba: a0 + a1 and b0 + b1.");
+    let sx = packed_sum(b, xa, x);
+    let sy = packed_sum(b, yb, y);
+    let column = |x: &[V], y: &[V], k: usize| -> V {
+        let terms: Vec<V> = (0..H)
+            .filter(|&i| k >= i && k - i < H)
+            .map(|i| mul(&x[i], &y[k - i]))
+            .collect();
+        add(&terms)
+    };
+    b.comment(
+        "Column k of z0 = a0 * b0, z2 = a1 * b1 and m = (a0 + a1) * (b0 + b1), then\n\
+         z1 = m - z0 - z2 (exact, although m may have wrapped). Each of the 39 columns of\n\
+         the product follows as soon as its parts are there, so few values are alive at once.",
+    );
+    let schoolbook = |k: usize| -> u64 {
+        (0..N)
+            .filter(|&i| k >= i && k - i < N)
+            .map(|i| x[i].max * y[k - i].max)
+            .sum()
+    };
+    let mut c: Vec<Option<V>> = vec![None; 2 * N - 1];
+    let mut emit = |b: &mut Body, k: usize, parts: &[V]| {
+        let sum = add(parts);
+        assert!(sum.max >= schoolbook(k));
+        c[k] = Some(b.bind(
+            format!("c{k}"),
+            V {
+                e: sum.e,
+                max: schoolbook(k),
+            },
+        ));
+    };
+    let (mut z0, mut z1, mut z2) = (Vec::new(), Vec::<V>::new(), Vec::new());
+    for k in 0..2 * H - 1 {
+        z0.push(b.bind(format!("z0c{k}"), column(&x[..H], &y[..H], k)));
+        z2.push(b.bind(format!("z2c{k}"), column(&x[H..], &y[H..], k)));
+        let m = b.bind_wrapping(format!("m{k}"), column(&sx, &sy, k));
+        let max = (0..H)
+            .filter(|&i| k >= i && k - i < H)
+            .map(|i| x[i].max * y[H + k - i].max + x[H + i].max * y[k - i].max)
+            .sum();
+        let e = format!("{} - {} - {}", m.e, z0[k].e, z2[k].e);
+        z1.push(b.bind(format!("z1c{k}"), V { e, max }));
+        // Column k of the product, and the columns that z1[k] completes.
+        if k < H {
+            emit(b, k, &[z0[k].clone()]);
+        } else {
+            emit(b, k, &[z0[k].clone(), z1[k - H].clone()]);
+        }
+        if k + H < 2 * H {
+            if k + H == 2 * H - 1 {
+                emit(b, k + H, &[z1[k].clone()]);
+            }
+        } else {
+            emit(b, k + H, &[z1[k].clone(), z2[k - H].clone()]);
+        }
+    }
+    for (k, z) in z2.iter().enumerate().skip(H - 1) {
+        emit(b, k + 2 * H, std::slice::from_ref(z));
+    }
+    c.into_iter()
+        .map(|c| c.expect("every column of the product"))
         .collect()
 }
 
@@ -427,7 +532,7 @@ fn fe_mul(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", bounds);
-    let c = mul_columns(&mut b, &x, &y);
+    let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
     let r = reduce(&mut b, &c);
     ret(&mut b, &r);
     Generated {
