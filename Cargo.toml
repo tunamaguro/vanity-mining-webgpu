@@ -1,10 +1,17 @@
-[package]
-name = "nix-rust-crane"
+[workspace]
+resolver = "3"
+members = ["crates/vanity-core", "crates/vanity-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
+[workspace.dependencies]
+vanity-core = { path = "crates/vanity-core" }
+wgpu = "31"
+pollster = "1"
+env_logger = "0.11"
 
 [profile.flamegraph]
 inherits = "release"

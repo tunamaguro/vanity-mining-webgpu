@@ -1,5 +1,5 @@
 {
-  description = "Rust + Nix template";
+  description = "Nostr vanity key search with WebGPU (wgpu + WGSL)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

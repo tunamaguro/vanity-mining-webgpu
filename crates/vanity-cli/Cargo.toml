@@ -1,0 +1,16 @@
+[package]
+name = "vanity-cli"
+description = "Command-line front end for vanity-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nostr-vanity"
+path = "src/main.rs"
+
+[dependencies]
+vanity-core.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+env_logger.workspace = true
