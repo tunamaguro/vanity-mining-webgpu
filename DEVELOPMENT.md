@@ -15,6 +15,10 @@ cargo test
 naga crates/vanity-core/tests/smoke.wgsl   # WGSL の検証 (出力ファイルを渡すと SPIR-V / HLSL / MSL に変換)
 ```
 
+`crates/vanity-core/src/shaders/field_mul.wgsl` (体の乗算と二乗) は `tests/codegen.rs` が生成したファイルです。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します (ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致するかを確かめます)。
+
+速さは `cargo run --release -p vanity-core --example bench -- --sweep` で測ります (`--batch`、`--threads`、`--pattern` などは `examples/bench.rs` の先頭を参照)。`--example fieldbench` は体の乗算だけの速さを比べるためのものです。
+
 devshell には Rust ツールチェーン、`naga` (wgpu と同じ版の WGSL コンパイラ)、`wgsl-analyzer` (LSP)、`vulkaninfo`、`wasm-bindgen` が入っています。
 Vulkan ドライバも nixpkgs の Mesa を使うので、ホストに Vulkan を入れる必要はありません。
 
