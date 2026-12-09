@@ -95,6 +95,32 @@ fn limbs_sqr() {
     check_limbs("sqr", |x, _, p| (x * x) % p);
 }
 
+/// fe_mul_wide with b anywhere within the wide bounds (what fe_add_wide and fe_sub_wide return).
+#[test]
+fn limbs_mul_wide() {
+    let bounds = fieldgen::limb_bounds();
+    let pairs = limb_pairs_within(&bounds, &fieldgen::wide_bounds(&bounds));
+    check_limbs_on("mul_wide", pairs, |x, y, _, p| (x * y) % p);
+}
+
+#[test]
+fn limbs_add_wide() {
+    check_limbs("add_wide", |x, y, p| (x + y) % p);
+}
+
+#[test]
+fn limbs_sub_wide() {
+    check_limbs("sub_wide", |x, y, p| (x % p + p - y % p) % p);
+}
+
+/// fe_sub2(a, b, c), with c the case at the other end of the list (see test_sub2).
+#[test]
+fn limbs_sub2() {
+    check_limbs_on("sub2", limb_pairs(), |x, y, z, p| {
+        (x % p + p * 2u8 - y % p - z % p) % p
+    });
+}
+
 /// fe_top_word is the top word of the canonical value or 1 below it, on the GPU and on the
 /// CPU. The edge cases of [`limb_pairs`] include values where it is 1 below, from the fold of
 /// 2^256 and from the canonical value wrapping through p.
@@ -192,7 +218,16 @@ fn top_word_estimate(x: &Limbs) -> u32 {
 /// Runs `test_<name>` of limbs_test.wgsl on loose limbs and compares with
 /// `reference(a, b, p)`, where a and b are the values of the limbs.
 fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
-    let (a, b) = limb_pairs();
+    check_limbs_on(name, limb_pairs(), |x, y, _, p| reference(x, y, p));
+}
+
+/// Runs `test_<name>` on the cases `(a, b)` and compares case i with `reference(a, b, c, p)`,
+/// where a and b are the values of case i and c that of a at the other end (case n - 1 - i).
+fn check_limbs_on(
+    name: &str,
+    (a, b): (Vec<Limbs>, Vec<Limbs>),
+    reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
+) {
     let Some(gpu) = common::gpu() else {
         return;
     };
@@ -211,7 +246,8 @@ fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> B
     let expected: Vec<u32> = a
         .iter()
         .zip(&b)
-        .flat_map(|(x, y)| limbs::<8>(&reference(&value(x), &value(y), &p)))
+        .zip(a.iter().rev())
+        .flat_map(|((x, y), z)| limbs::<8>(&reference(&value(x), &value(y), &value(z), &p)))
         .collect();
     check_with(name, &got, &expected, 8, |i, expected, got| {
         format!(
@@ -244,6 +280,28 @@ fn value(fe: &Limbs) -> BigUint {
 /// then 2000 pairs of random limbs within the bounds.
 fn limb_pairs() -> (Vec<Limbs>, Vec<Limbs>) {
     let bounds = fieldgen::limb_bounds();
+    limb_pairs_within(&bounds, &bounds)
+}
+
+/// [`limb_pairs`] with a within `a_bounds` and b within `b_bounds`.
+fn limb_pairs_within(a_bounds: &[u64; N], b_bounds: &[u64; N]) -> (Vec<Limbs>, Vec<Limbs>) {
+    let (a_edges, a_random) = limb_cases(a_bounds, 0x11b5);
+    let (b_edges, b_random) = limb_cases(b_bounds, 0x11b6);
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for x in &a_edges {
+        for y in &b_edges {
+            a.push(*x);
+            b.push(*y);
+        }
+    }
+    a.extend(a_random);
+    b.extend(b_random);
+    (a, b)
+}
+
+/// The edge cases within `bounds`, and 2000 random limbs within them (from `seed`).
+fn limb_cases(bounds: &[u64; N], seed: u64) -> (Vec<Limbs>, Vec<Limbs>) {
     let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
     let mut edges: Vec<Limbs> = vec![
         [0; N],
@@ -265,23 +323,11 @@ fn limb_pairs() -> (Vec<Limbs>, Vec<Limbs>) {
         fe[k] = at_bound[k];
         edges.push(fe);
     }
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    for x in &edges {
-        for y in &edges {
-            a.push(*x);
-            b.push(*y);
-        }
-    }
-    let mut rng = SplitMix64(0x11b5);
-    let random = |rng: &mut SplitMix64| -> Limbs {
-        std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32)
-    };
-    for _ in 0..2000 {
-        a.push(random(&mut rng));
-        b.push(random(&mut rng));
-    }
-    (a, b)
+    let mut rng = SplitMix64(seed);
+    let random = (0..2000)
+        .map(|_| std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32))
+        .collect();
+    (edges, random)
 }
 
 /// The exact 13-bit limbs of a value below 2^260.

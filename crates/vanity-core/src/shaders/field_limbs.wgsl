@@ -33,8 +33,8 @@
 // half of a word borrows from the other), then pass every limb's carry one limb up.
 //
 // Limb bounds (limb 0 first):
-//     8191, 8197, 10242, 8194, 8194, 8194, 8194, 8194, 8194, 8194
-//     8194, 16382, 8194, 8194, 8194, 8194, 8194, 8194, 8194, 8194
+//     8191, 8200, 11267, 8196, 8195, 8195, 8195, 8195, 8195, 8195
+//     8195, 8195, 8195, 8195, 8195, 8195, 8195, 8195, 8195, 8195
 
 alias Fe = array<u32, 10>;
 
@@ -399,7 +399,10 @@ fn fe_mul(a: Fe, b: Fe) -> Fe {
     let w5 = v5 + (w4 >> 13u);
     let r5 = w5 & 8191u;
     let r6 = v6 + (w5 >> 13u);
-    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (v11x << 16u), v12x | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+    let r11t = v11x;
+    let r12 = v12x + (r11t >> 13u);
+    let r11 = r11t & 8191u;
+    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
 }
 
 // (a * a) mod p.
@@ -654,7 +657,10 @@ fn fe_sqr(a: Fe) -> Fe {
     let w5 = v5 + (w4 >> 13u);
     let r5 = w5 & 8191u;
     let r6 = v6 + (w5 >> 13u);
-    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (v11x << 16u), v12x | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+    let r11t = v11x;
+    let r12 = v12x + (r11t >> 13u);
+    let r11 = r11t & 8191u;
+    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
 }
 
 // (a + b) mod p.
@@ -746,6 +752,451 @@ fn fe_sub(a: Fe, b: Fe) -> Fe {
     let s16 = w8 & 0xffffu;
     let s17 = w8 >> 16u;
     let w9 = a[9] + 0x21fe3ffeu - b[9];
+    let s18 = w9 & 0xffffu;
+    let s19 = w9 >> 16u;
+    let top = s19 >> 13u;
+    let r0 = (s0 & 8191u) + top * 15632u;
+    let r1 = (s1 & 8191u) + (s0 >> 13u);
+    let r2 = (s2 & 8191u) + (s1 >> 13u) + (top << 10u);
+    let r3 = (s3 & 8191u) + (s2 >> 13u);
+    let r4 = (s4 & 8191u) + (s3 >> 13u);
+    let r5 = (s5 & 8191u) + (s4 >> 13u);
+    let r6 = (s6 & 8191u) + (s5 >> 13u);
+    let r7 = (s7 & 8191u) + (s6 >> 13u);
+    let r8 = (s8 & 8191u) + (s7 >> 13u);
+    let r9 = (s9 & 8191u) + (s8 >> 13u);
+    let r10 = (s10 & 8191u) + (s9 >> 13u);
+    let r11 = (s11 & 8191u) + (s10 >> 13u);
+    let r12 = (s12 & 8191u) + (s11 >> 13u);
+    let r13 = (s13 & 8191u) + (s12 >> 13u);
+    let r14 = (s14 & 8191u) + (s13 >> 13u);
+    let r15 = (s15 & 8191u) + (s14 >> 13u);
+    let r16 = (s16 & 8191u) + (s15 >> 13u);
+    let r17 = (s17 & 8191u) + (s16 >> 13u);
+    let r18 = (s18 & 8191u) + (s17 >> 13u);
+    let r19 = (s19 & 8191u) + (s18 >> 13u);
+    let q1 = r1 + (r0 >> 13u);
+    let q0 = r0 & 8191u;
+    return Fe(q0 | (q1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (r7 << 16u), r8 | (r9 << 16u), r10 | (r11 << 16u), r12 | (r13 << 16u), r14 | (r15 << 16u), r16 | (r17 << 16u), r18 | (r19 << 16u));
+}
+
+// a + b without carrying (limbs up to twice the bounds): only for fe_mul_wide.
+fn fe_add_wide(a: Fe, b: Fe) -> Fe {
+    return Fe(a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3], a[4] + b[4], a[5] + b[5], a[6] + b[6], a[7] + b[7], a[8] + b[8], a[9] + b[9]);
+}
+
+// a - b without carrying: fe_sub's multiple of p is added word by word, and no half of a
+// word borrows from the other. Only for fe_mul_wide.
+fn fe_sub_wide(a: Fe, b: Fe) -> Fe {
+    return Fe(a[0] + 0x3ffc3f1fu - b[0],
+        a[1] + 0x3ffe3bbeu - b[1],
+        a[2] + 0x3ffe3ffeu - b[2],
+        a[3] + 0x3ffe3ffeu - b[3],
+        a[4] + 0x3ffe3ffeu - b[4],
+        a[5] + 0x3ffe3ffeu - b[5],
+        a[6] + 0x3ffe3ffeu - b[6],
+        a[7] + 0x3ffe3ffeu - b[7],
+        a[8] + 0x3ffe3ffeu - b[8],
+        a[9] + 0x21fe3ffeu - b[9]);
+}
+
+// (a * b) mod p, for b from fe_add_wide or fe_sub_wide.
+fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
+    let a0 = a[0] & 0xffffu;
+    let a1 = a[0] >> 16u;
+    let a2 = a[1] & 0xffffu;
+    let a3 = a[1] >> 16u;
+    let a4 = a[2] & 0xffffu;
+    let a5 = a[2] >> 16u;
+    let a6 = a[3] & 0xffffu;
+    let a7 = a[3] >> 16u;
+    let a8 = a[4] & 0xffffu;
+    let a9 = a[4] >> 16u;
+    let a10 = a[5] & 0xffffu;
+    let a11 = a[5] >> 16u;
+    let a12 = a[6] & 0xffffu;
+    let a13 = a[6] >> 16u;
+    let a14 = a[7] & 0xffffu;
+    let a15 = a[7] >> 16u;
+    let a16 = a[8] & 0xffffu;
+    let a17 = a[8] >> 16u;
+    let a18 = a[9] & 0xffffu;
+    let a19 = a[9] >> 16u;
+    let b0 = b[0] & 0xffffu;
+    let b1 = b[0] >> 16u;
+    let b2 = b[1] & 0xffffu;
+    let b3 = b[1] >> 16u;
+    let b4 = b[2] & 0xffffu;
+    let b5 = b[2] >> 16u;
+    let b6 = b[3] & 0xffffu;
+    let b7 = b[3] >> 16u;
+    let b8 = b[4] & 0xffffu;
+    let b9 = b[4] >> 16u;
+    let b10 = b[5] & 0xffffu;
+    let b11 = b[5] >> 16u;
+    let b12 = b[6] & 0xffffu;
+    let b13 = b[6] >> 16u;
+    let b14 = b[7] & 0xffffu;
+    let b15 = b[7] >> 16u;
+    let b16 = b[8] & 0xffffu;
+    let b17 = b[8] >> 16u;
+    let b18 = b[9] & 0xffffu;
+    let b19 = b[9] >> 16u;
+    // Karatsuba: a0 + a1 and b0 + b1.
+    let sa0 = a[0] + a[5];
+    let sa0_0 = sa0 & 0xffffu;
+    let sa0_1 = sa0 >> 16u;
+    let sa1 = a[1] + a[6];
+    let sa1_0 = sa1 & 0xffffu;
+    let sa1_1 = sa1 >> 16u;
+    let sa2 = a[2] + a[7];
+    let sa2_0 = sa2 & 0xffffu;
+    let sa2_1 = sa2 >> 16u;
+    let sa3 = a[3] + a[8];
+    let sa3_0 = sa3 & 0xffffu;
+    let sa3_1 = sa3 >> 16u;
+    let sa4 = a[4] + a[9];
+    let sa4_0 = sa4 & 0xffffu;
+    let sa4_1 = sa4 >> 16u;
+    let sb0 = b[0] + b[5];
+    let sb0_0 = sb0 & 0xffffu;
+    let sb0_1 = sb0 >> 16u;
+    let sb1 = b[1] + b[6];
+    let sb1_0 = sb1 & 0xffffu;
+    let sb1_1 = sb1 >> 16u;
+    let sb2 = b[2] + b[7];
+    let sb2_0 = sb2 & 0xffffu;
+    let sb2_1 = sb2 >> 16u;
+    let sb3 = b[3] + b[8];
+    let sb3_0 = sb3 & 0xffffu;
+    let sb3_1 = sb3 >> 16u;
+    let sb4 = b[4] + b[9];
+    let sb4_0 = sb4 & 0xffffu;
+    let sb4_1 = sb4 >> 16u;
+    // Column k of z0 = a0 * b0, z2 = a1 * b1 and m = (a0 + a1) * (b0 + b1), then
+    // z1 = m - z0 - z2 (exact, although m may have wrapped). Each of the 39 columns of
+    // the product follows as soon as its parts are there, so few values are alive at once.
+    let z0c0 = a0 * b0;
+    let z2c0 = a10 * b10;
+    let m0 = sa0_0 * sb0_0;
+    let z1c0 = m0 - z0c0 - z2c0;
+    let c0 = z0c0;
+    let z0c1 = a0 * b1 + a1 * b0;
+    let z2c1 = a10 * b11 + a11 * b10;
+    let m1 = sa0_0 * sb0_1 + sa0_1 * sb0_0;
+    let z1c1 = m1 - z0c1 - z2c1;
+    let c1 = z0c1;
+    let z0c2 = a0 * b2 + a1 * b1 + a2 * b0;
+    let z2c2 = a10 * b12 + a11 * b11 + a12 * b10;
+    let m2 = sa0_0 * sb1_0 + sa0_1 * sb0_1 + sa1_0 * sb0_0;
+    let z1c2 = m2 - z0c2 - z2c2;
+    let c2 = z0c2;
+    let z0c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0;
+    let z2c3 = a10 * b13 + a11 * b12 + a12 * b11 + a13 * b10;
+    let m3 = sa0_0 * sb1_1 + sa0_1 * sb1_0 + sa1_0 * sb0_1 + sa1_1 * sb0_0;
+    let z1c3 = m3 - z0c3 - z2c3;
+    let c3 = z0c3;
+    let z0c4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
+    let z2c4 = a10 * b14 + a11 * b13 + a12 * b12 + a13 * b11 + a14 * b10;
+    let m4 = sa0_0 * sb2_0 + sa0_1 * sb1_1 + sa1_0 * sb1_0 + sa1_1 * sb0_1 + sa2_0 * sb0_0;
+    let z1c4 = m4 - z0c4 - z2c4;
+    let c4 = z0c4;
+    let z0c5 = a0 * b5 + a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1 + a5 * b0;
+    let z2c5 = a10 * b15 + a11 * b14 + a12 * b13 + a13 * b12 + a14 * b11 + a15 * b10;
+    let m5 = sa0_0 * sb2_1 + sa0_1 * sb2_0 + sa1_0 * sb1_1 + sa1_1 * sb1_0 + sa2_0 * sb0_1 + sa2_1 * sb0_0;
+    let z1c5 = m5 - z0c5 - z2c5;
+    let c5 = z0c5;
+    let z0c6 = a0 * b6 + a1 * b5 + a2 * b4 + a3 * b3 + a4 * b2 + a5 * b1 + a6 * b0;
+    let z2c6 = a10 * b16 + a11 * b15 + a12 * b14 + a13 * b13 + a14 * b12 + a15 * b11 + a16 * b10;
+    let m6 = sa0_0 * sb3_0 + sa0_1 * sb2_1 + sa1_0 * sb2_0 + sa1_1 * sb1_1 + sa2_0 * sb1_0 + sa2_1 * sb0_1 + sa3_0 * sb0_0;
+    let z1c6 = m6 - z0c6 - z2c6;
+    let c6 = z0c6;
+    let z0c7 = a0 * b7 + a1 * b6 + a2 * b5 + a3 * b4 + a4 * b3 + a5 * b2 + a6 * b1 + a7 * b0;
+    let z2c7 = a10 * b17 + a11 * b16 + a12 * b15 + a13 * b14 + a14 * b13 + a15 * b12 + a16 * b11 + a17 * b10;
+    let m7 = sa0_0 * sb3_1 + sa0_1 * sb3_0 + sa1_0 * sb2_1 + sa1_1 * sb2_0 + sa2_0 * sb1_1 + sa2_1 * sb1_0 + sa3_0 * sb0_1 + sa3_1 * sb0_0;
+    let z1c7 = m7 - z0c7 - z2c7;
+    let c7 = z0c7;
+    let z0c8 = a0 * b8 + a1 * b7 + a2 * b6 + a3 * b5 + a4 * b4 + a5 * b3 + a6 * b2 + a7 * b1 + a8 * b0;
+    let z2c8 = a10 * b18 + a11 * b17 + a12 * b16 + a13 * b15 + a14 * b14 + a15 * b13 + a16 * b12 + a17 * b11 + a18 * b10;
+    let m8 = sa0_0 * sb4_0 + sa0_1 * sb3_1 + sa1_0 * sb3_0 + sa1_1 * sb2_1 + sa2_0 * sb2_0 + sa2_1 * sb1_1 + sa3_0 * sb1_0 + sa3_1 * sb0_1 + sa4_0 * sb0_0;
+    let z1c8 = m8 - z0c8 - z2c8;
+    let c8 = z0c8;
+    let z0c9 = a0 * b9 + a1 * b8 + a2 * b7 + a3 * b6 + a4 * b5 + a5 * b4 + a6 * b3 + a7 * b2 + a8 * b1 + a9 * b0;
+    let z2c9 = a10 * b19 + a11 * b18 + a12 * b17 + a13 * b16 + a14 * b15 + a15 * b14 + a16 * b13 + a17 * b12 + a18 * b11 + a19 * b10;
+    let m9 = sa0_0 * sb4_1 + sa0_1 * sb4_0 + sa1_0 * sb3_1 + sa1_1 * sb3_0 + sa2_0 * sb2_1 + sa2_1 * sb2_0 + sa3_0 * sb1_1 + sa3_1 * sb1_0 + sa4_0 * sb0_1 + sa4_1 * sb0_0;
+    let z1c9 = m9 - z0c9 - z2c9;
+    let c9 = z0c9;
+    let c19 = z1c9;
+    let z0c10 = a1 * b9 + a2 * b8 + a3 * b7 + a4 * b6 + a5 * b5 + a6 * b4 + a7 * b3 + a8 * b2 + a9 * b1;
+    let z2c10 = a11 * b19 + a12 * b18 + a13 * b17 + a14 * b16 + a15 * b15 + a16 * b14 + a17 * b13 + a18 * b12 + a19 * b11;
+    let m10 = sa0_1 * sb4_1 + sa1_0 * sb4_0 + sa1_1 * sb3_1 + sa2_0 * sb3_0 + sa2_1 * sb2_1 + sa3_0 * sb2_0 + sa3_1 * sb1_1 + sa4_0 * sb1_0 + sa4_1 * sb0_1;
+    let z1c10 = m10 - z0c10 - z2c10;
+    let c10 = z0c10 + z1c0;
+    let c20 = z1c10 + z2c0;
+    let z0c11 = a2 * b9 + a3 * b8 + a4 * b7 + a5 * b6 + a6 * b5 + a7 * b4 + a8 * b3 + a9 * b2;
+    let z2c11 = a12 * b19 + a13 * b18 + a14 * b17 + a15 * b16 + a16 * b15 + a17 * b14 + a18 * b13 + a19 * b12;
+    let m11 = sa1_0 * sb4_1 + sa1_1 * sb4_0 + sa2_0 * sb3_1 + sa2_1 * sb3_0 + sa3_0 * sb2_1 + sa3_1 * sb2_0 + sa4_0 * sb1_1 + sa4_1 * sb1_0;
+    let z1c11 = m11 - z0c11 - z2c11;
+    let c11 = z0c11 + z1c1;
+    let c21 = z1c11 + z2c1;
+    let z0c12 = a3 * b9 + a4 * b8 + a5 * b7 + a6 * b6 + a7 * b5 + a8 * b4 + a9 * b3;
+    let z2c12 = a13 * b19 + a14 * b18 + a15 * b17 + a16 * b16 + a17 * b15 + a18 * b14 + a19 * b13;
+    let m12 = sa1_1 * sb4_1 + sa2_0 * sb4_0 + sa2_1 * sb3_1 + sa3_0 * sb3_0 + sa3_1 * sb2_1 + sa4_0 * sb2_0 + sa4_1 * sb1_1;
+    let z1c12 = m12 - z0c12 - z2c12;
+    let c12 = z0c12 + z1c2;
+    let c22 = z1c12 + z2c2;
+    let z0c13 = a4 * b9 + a5 * b8 + a6 * b7 + a7 * b6 + a8 * b5 + a9 * b4;
+    let z2c13 = a14 * b19 + a15 * b18 + a16 * b17 + a17 * b16 + a18 * b15 + a19 * b14;
+    let m13 = sa2_0 * sb4_1 + sa2_1 * sb4_0 + sa3_0 * sb3_1 + sa3_1 * sb3_0 + sa4_0 * sb2_1 + sa4_1 * sb2_0;
+    let z1c13 = m13 - z0c13 - z2c13;
+    let c13 = z0c13 + z1c3;
+    let c23 = z1c13 + z2c3;
+    let z0c14 = a5 * b9 + a6 * b8 + a7 * b7 + a8 * b6 + a9 * b5;
+    let z2c14 = a15 * b19 + a16 * b18 + a17 * b17 + a18 * b16 + a19 * b15;
+    let m14 = sa2_1 * sb4_1 + sa3_0 * sb4_0 + sa3_1 * sb3_1 + sa4_0 * sb3_0 + sa4_1 * sb2_1;
+    let z1c14 = m14 - z0c14 - z2c14;
+    let c14 = z0c14 + z1c4;
+    let c24 = z1c14 + z2c4;
+    let z0c15 = a6 * b9 + a7 * b8 + a8 * b7 + a9 * b6;
+    let z2c15 = a16 * b19 + a17 * b18 + a18 * b17 + a19 * b16;
+    let m15 = sa3_0 * sb4_1 + sa3_1 * sb4_0 + sa4_0 * sb3_1 + sa4_1 * sb3_0;
+    let z1c15 = m15 - z0c15 - z2c15;
+    let c15 = z0c15 + z1c5;
+    let c25 = z1c15 + z2c5;
+    let z0c16 = a7 * b9 + a8 * b8 + a9 * b7;
+    let z2c16 = a17 * b19 + a18 * b18 + a19 * b17;
+    let m16 = sa3_1 * sb4_1 + sa4_0 * sb4_0 + sa4_1 * sb3_1;
+    let z1c16 = m16 - z0c16 - z2c16;
+    let c16 = z0c16 + z1c6;
+    let c26 = z1c16 + z2c6;
+    let z0c17 = a8 * b9 + a9 * b8;
+    let z2c17 = a18 * b19 + a19 * b18;
+    let m17 = sa4_0 * sb4_1 + sa4_1 * sb4_0;
+    let z1c17 = m17 - z0c17 - z2c17;
+    let c17 = z0c17 + z1c7;
+    let c27 = z1c17 + z2c7;
+    let z0c18 = a9 * b9;
+    let z2c18 = a19 * b19;
+    let m18 = sa4_1 * sb4_1;
+    let z1c18 = m18 - z0c18 - z2c18;
+    let c18 = z0c18 + z1c8;
+    let c28 = z1c18 + z2c8;
+    let c29 = z2c9;
+    let c30 = z2c10;
+    let c31 = z2c11;
+    let c32 = z2c12;
+    let c33 = z2c13;
+    let c34 = z2c14;
+    let c35 = z2c15;
+    let c36 = z2c16;
+    let c37 = z2c17;
+    let c38 = z2c18;
+    // Carry the columns into 13-bit limbs l0..l38, and l39 above them.
+    let l0 = c0 & 8191u;
+    let lt1 = (c0 >> 13u) + c1;
+    let l1 = lt1 & 8191u;
+    let lt2 = (lt1 >> 13u) + c2;
+    let l2 = lt2 & 8191u;
+    let lt3 = (lt2 >> 13u) + c3;
+    let l3 = lt3 & 8191u;
+    let lt4 = (lt3 >> 13u) + c4;
+    let l4 = lt4 & 8191u;
+    let lt5 = (lt4 >> 13u) + c5;
+    let l5 = lt5 & 8191u;
+    let lt6 = (lt5 >> 13u) + c6;
+    let l6 = lt6 & 8191u;
+    let lt7 = (lt6 >> 13u) + c7;
+    let l7 = lt7 & 8191u;
+    let lt8 = (lt7 >> 13u) + c8;
+    let l8 = lt8 & 8191u;
+    let lt9 = (lt8 >> 13u) + c9;
+    let l9 = lt9 & 8191u;
+    let l10 = c10 & 8191u;
+    let lt11 = (c10 >> 13u) + c11;
+    let l11 = lt11 & 8191u;
+    let lt12 = (lt11 >> 13u) + c12;
+    let l12 = lt12 & 8191u;
+    let lt13 = (lt12 >> 13u) + c13;
+    let l13 = lt13 & 8191u;
+    let lt14 = (lt13 >> 13u) + c14;
+    let l14 = lt14 & 8191u;
+    let lt15 = (lt14 >> 13u) + c15;
+    let l15 = lt15 & 8191u;
+    let lt16 = (lt15 >> 13u) + c16;
+    let l16 = lt16 & 8191u;
+    let lt17 = (lt16 >> 13u) + c17;
+    let l17 = lt17 & 8191u;
+    let lt18 = (lt17 >> 13u) + c18;
+    let l18 = lt18 & 8191u;
+    let lt19 = (lt18 >> 13u) + c19;
+    let l19 = lt19 & 8191u;
+    let l20 = c20 & 8191u;
+    let lt21 = (c20 >> 13u) + c21;
+    let l21 = lt21 & 8191u;
+    let lt22 = (lt21 >> 13u) + c22;
+    let l22 = lt22 & 8191u;
+    let lt23 = (lt22 >> 13u) + c23;
+    let l23 = lt23 & 8191u;
+    let lt24 = (lt23 >> 13u) + c24;
+    let l24 = lt24 & 8191u;
+    let lt25 = (lt24 >> 13u) + c25;
+    let l25 = lt25 & 8191u;
+    let lt26 = (lt25 >> 13u) + c26;
+    let l26 = lt26 & 8191u;
+    let lt27 = (lt26 >> 13u) + c27;
+    let l27 = lt27 & 8191u;
+    let lt28 = (lt27 >> 13u) + c28;
+    let l28 = lt28 & 8191u;
+    let lt29 = (lt28 >> 13u) + c29;
+    let l29 = lt29 & 8191u;
+    let l30 = c30 & 8191u;
+    let lt31 = (c30 >> 13u) + c31;
+    let l31 = lt31 & 8191u;
+    let lt32 = (lt31 >> 13u) + c32;
+    let l32 = lt32 & 8191u;
+    let lt33 = (lt32 >> 13u) + c33;
+    let l33 = lt33 & 8191u;
+    let lt34 = (lt33 >> 13u) + c34;
+    let l34 = lt34 & 8191u;
+    let lt35 = (lt34 >> 13u) + c35;
+    let l35 = lt35 & 8191u;
+    let lt36 = (lt35 >> 13u) + c36;
+    let l36 = lt36 & 8191u;
+    let lt37 = (lt36 >> 13u) + c37;
+    let l37 = lt37 & 8191u;
+    let lt38 = (lt37 >> 13u) + c38;
+    let l38 = lt38 & 8191u;
+    let lc10 = lt9 >> 13u;
+    let l10x = l10 + (lc10 & 8191u);
+    let l11x = l11 + (lc10 >> 13u);
+    let lc20 = lt19 >> 13u;
+    let l20x = l20 + (lc20 & 8191u);
+    let l21x = l21 + (lc20 >> 13u);
+    let lc30 = lt29 >> 13u;
+    let l30x = l30 + (lc30 & 8191u);
+    let l31x = l31 + (lc30 >> 13u);
+    let l39 = lt38 >> 13u;
+    // Fold l20..l39 in.
+    let u0 = l0 + l20x * 15632u;
+    let u1 = l1 + l21x * 15632u;
+    let u2 = l2 + l22 * 15632u + (l20x << 10u);
+    let u3 = l3 + l23 * 15632u + (l21x << 10u);
+    let u4 = l4 + l24 * 15632u + (l22 << 10u);
+    let u5 = l5 + l25 * 15632u + (l23 << 10u);
+    let u6 = l6 + l26 * 15632u + (l24 << 10u);
+    let u7 = l7 + l27 * 15632u + (l25 << 10u);
+    let u8 = l8 + l28 * 15632u + (l26 << 10u);
+    let u9 = l9 + l29 * 15632u + (l27 << 10u);
+    let u10 = l10x + l30x * 15632u + (l28 << 10u);
+    let u11 = l11x + l31x * 15632u + (l29 << 10u);
+    let u12 = l12 + l32 * 15632u + (l30x << 10u);
+    let u13 = l13 + l33 * 15632u + (l31x << 10u);
+    let u14 = l14 + l34 * 15632u + (l32 << 10u);
+    let u15 = l15 + l35 * 15632u + (l33 << 10u);
+    let u16 = l16 + l36 * 15632u + (l34 << 10u);
+    let u17 = l17 + l37 * 15632u + (l35 << 10u);
+    let u18 = l18 + l38 * 15632u + (l36 << 10u);
+    let u19 = l19 + l39 * 15632u + (l37 << 10u);
+    let u20 = l38 << 10u;
+    let u21 = l39 << 10u;
+    // Carry again: v0..v21, and v22 above them.
+    let v0 = u0 & 8191u;
+    let vt1 = (u0 >> 13u) + u1;
+    let v1 = vt1 & 8191u;
+    let vt2 = (vt1 >> 13u) + u2;
+    let v2 = vt2 & 8191u;
+    let vt3 = (vt2 >> 13u) + u3;
+    let v3 = vt3 & 8191u;
+    let vt4 = (vt3 >> 13u) + u4;
+    let v4 = vt4 & 8191u;
+    let vt5 = (vt4 >> 13u) + u5;
+    let v5 = vt5 & 8191u;
+    let vt6 = (vt5 >> 13u) + u6;
+    let v6 = vt6 & 8191u;
+    let vt7 = (vt6 >> 13u) + u7;
+    let v7 = vt7 & 8191u;
+    let vt8 = (vt7 >> 13u) + u8;
+    let v8 = vt8 & 8191u;
+    let vt9 = (vt8 >> 13u) + u9;
+    let v9 = vt9 & 8191u;
+    let vt10 = (vt9 >> 13u) + u10;
+    let v10 = vt10 & 8191u;
+    let v11 = u11 & 8191u;
+    let vt12 = (u11 >> 13u) + u12;
+    let v12 = vt12 & 8191u;
+    let vt13 = (vt12 >> 13u) + u13;
+    let v13 = vt13 & 8191u;
+    let vt14 = (vt13 >> 13u) + u14;
+    let v14 = vt14 & 8191u;
+    let vt15 = (vt14 >> 13u) + u15;
+    let v15 = vt15 & 8191u;
+    let vt16 = (vt15 >> 13u) + u16;
+    let v16 = vt16 & 8191u;
+    let vt17 = (vt16 >> 13u) + u17;
+    let v17 = vt17 & 8191u;
+    let vt18 = (vt17 >> 13u) + u18;
+    let v18 = vt18 & 8191u;
+    let vt19 = (vt18 >> 13u) + u19;
+    let v19 = vt19 & 8191u;
+    let vt20 = (vt19 >> 13u) + u20;
+    let v20 = vt20 & 8191u;
+    let vt21 = (vt20 >> 13u) + u21;
+    let v21 = vt21 & 8191u;
+    let vc11 = vt10 >> 13u;
+    let v11x = v11 + (vc11 & 8191u);
+    let v12x = v12 + (vc11 >> 13u);
+    let v22 = vt21 >> 13u;
+    // Fold again what is above 2^260: v20 + v21 * 2^13 + v22 * 2^26.
+    // Carry from limb 0 up, until what is left is small enough for the next limb.
+    let w0 = v0 + v20 * 15632u;
+    let r0 = w0 & 8191u;
+    let w1 = (v1 + v21 * 15632u) + (w0 >> 13u);
+    let r1 = w1 & 8191u;
+    let w2 = ((v2 + (v20 << 10u)) + v22 * 15632u) + (w1 >> 13u);
+    let r2 = w2 & 8191u;
+    let w3 = (v3 + (v21 << 10u)) + (w2 >> 13u);
+    let r3 = w3 & 8191u;
+    let w4 = (v4 + (v22 << 10u)) + (w3 >> 13u);
+    let r4 = w4 & 8191u;
+    let w5 = v5 + (w4 >> 13u);
+    let r5 = w5 & 8191u;
+    let r6 = v6 + (w5 >> 13u);
+    let r11t = v11x;
+    let r12 = v12x + (r11t >> 13u);
+    let r11 = r11t & 8191u;
+    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+}
+
+// (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.
+fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {
+    let w0 = a[0] + 0x5ffa420fu - b[0] - c[0];
+    let s0 = w0 & 0xffffu;
+    let s1 = w0 >> 16u;
+    let w1 = a[1] + 0x5ffc77bdu - b[1] - c[1];
+    let s2 = w1 & 0xffffu;
+    let s3 = w1 >> 16u;
+    let w2 = a[2] + 0x5ffd5ffdu - b[2] - c[2];
+    let s4 = w2 & 0xffffu;
+    let s5 = w2 >> 16u;
+    let w3 = a[3] + 0x5ffd5ffdu - b[3] - c[3];
+    let s6 = w3 & 0xffffu;
+    let s7 = w3 >> 16u;
+    let w4 = a[4] + 0x5ffd5ffdu - b[4] - c[4];
+    let s8 = w4 & 0xffffu;
+    let s9 = w4 >> 16u;
+    let w5 = a[5] + 0x5ffd5ffdu - b[5] - c[5];
+    let s10 = w5 & 0xffffu;
+    let s11 = w5 >> 16u;
+    let w6 = a[6] + 0x5ffd5ffdu - b[6] - c[6];
+    let s12 = w6 & 0xffffu;
+    let s13 = w6 >> 16u;
+    let w7 = a[7] + 0x5ffd5ffdu - b[7] - c[7];
+    let s14 = w7 & 0xffffu;
+    let s15 = w7 >> 16u;
+    let w8 = a[8] + 0x5ffd5ffdu - b[8] - c[8];
+    let s16 = w8 & 0xffffu;
+    let s17 = w8 >> 16u;
+    let w9 = a[9] + 0x41fd5ffdu - b[9] - c[9];
     let s18 = w9 & 0xffffu;
     let s19 = w9 >> 16u;
     let top = s19 >> 13u;

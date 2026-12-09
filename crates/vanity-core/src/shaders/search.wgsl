@@ -26,7 +26,9 @@
 // Only x is computed for the keys that are checked; y only for the next centre.
 //
 // All of this is on the loose Fe limbs of field_limbs.wgsl. Only the x that are matched against
-// the patterns, and the point stored at the end, become canonical U256 values.
+// the patterns, and the point stored at the end, become canonical U256 values. A sum or
+// difference that only goes into a multiplication is left uncarried (fe_add_wide,
+// fe_sub_wide), and fe_mul_wide takes it as is.
 //
 // Every x checked stands for three keys. secp256k1 has a cube root of 1 mod p, BETA, and one
 // mod n, LAMBDA, with LAMBDA * (x, y) = (BETA * x, y). The npub only depends on x, so with the
@@ -143,7 +145,7 @@ fn search(
         prod_c[0] = vec2(acc[8], acc[9]);
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
-            acc = fe_mul(acc, fe_sub(table[j].x, p.x));
+            acc = fe_mul_wide(acc, fe_sub_wide(table[j].x, p.x));
             prod_a[j] = vec4(acc[0], acc[1], acc[2], acc[3]);
             prod_b[j] = vec4(acc[4], acc[5], acc[6], acc[7]);
             prod_c[j] = vec2(acc[8], acc[9]);
@@ -158,7 +160,7 @@ fn search(
                 let b = prod_b[k - 1u];
                 let c = prod_c[k - 1u];
                 inv_k = fe_mul(inv, Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y));
-                inv = fe_mul(inv, fe_sub(table[k].x, p.x));
+                inv = fe_mul_wide(inv, fe_sub_wide(table[k].x, p.x));
             }
             let q = table[k];
             // Two passes for every table entry, with one check between them (the shader stays
@@ -174,15 +176,15 @@ fn search(
                 if !(is_next && sign == 0u) {
                     var dy: Fe;
                     if minus {
-                        dy = fe_add(q.y, p.y);
+                        dy = fe_add_wide(q.y, p.y);
                     } else {
-                        dy = fe_sub(q.y, p.y);
+                        dy = fe_sub_wide(q.y, p.y);
                     }
                     // For C - q this is minus the slope, which squares to the same.
-                    let lambda = fe_mul(dy, inv_k);
-                    x = fe_sub(fe_sub(fe_sqr(lambda), p.x), q.x);
+                    let lambda = fe_mul_wide(inv_k, dy);
+                    x = fe_sub2(fe_sqr(lambda), p.x, q.x);
                     if is_next {
-                        p = FePoint(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
+                        p = FePoint(x, fe_sub(fe_mul_wide(lambda, fe_sub_wide(p.x, x)), p.y));
                         continue;
                     }
                     step = select(centre + k, centre - k, minus);

@@ -445,6 +445,17 @@ fn reduce(b: &mut Body, c: &[V]) -> Vec<V> {
         assert!(k < N, "the ripple has to stop before the top limb");
     }
 
+    // The second carry's run boundary left limb FOLD_RUNS[1] with up to 14 bits (the run's
+    // carry-out on top of its own 13 bits). Carrying it on into the next limb keeps every
+    // limb near 13 bits, which is what leaves room for fe_mul_wide's wider operand.
+    let s = FOLD_RUNS[1];
+    assert!(s > k, "the ripple stops below the run boundary");
+    let t = b.bind(format!("r{s}t"), r[s].clone());
+    r[s + 1] = b.bind(
+        format!("r{}", s + 1),
+        add(&[r[s + 1].clone(), shr(&t, BITS)]),
+    );
+    r[s] = b.bind(format!("r{s}"), mask(&t));
     r
 }
 
@@ -839,8 +850,84 @@ fn fe_neg_sum_top_word(bounds: &[u64; N]) -> String {
     )
 }
 
+/// The limb bounds of fe_add_wide and fe_sub_wide: limbs of a plus those of the multiple of p
+/// that fe_sub adds (at least those of b, so this also holds a + b).
+pub fn wide_bounds(bounds: &[u64; N]) -> [u64; N] {
+    let d = sub_offset(bounds);
+    std::array::from_fn(|k| bounds[k] + d[k].max(bounds[k]))
+}
+
+/// a + b without carrying, word by word: only for fe_mul_wide's second operand.
+fn fe_add_wide(bounds: &[u64; N]) -> String {
+    let wide = wide_bounds(bounds);
+    assert!(wide.iter().all(|&l| l <= 0xffff));
+    let words: Vec<String> = (0..WORDS).map(|w| format!("a[{w}] + b[{w}]")).collect();
+    format!(
+        "// a + b without carrying (limbs up to twice the bounds): only for fe_mul_wide.\n\
+         fn fe_add_wide(a: Fe, b: Fe) -> Fe {{\n    return Fe({});\n}}\n",
+        words.join(", ")
+    )
+}
+
+/// a - b without carrying, word by word: only for fe_mul_wide's second operand.
+fn fe_sub_wide(bounds: &[u64; N]) -> String {
+    let wide = wide_bounds(bounds);
+    assert!(wide.iter().all(|&l| l <= 0xffff));
+    let offsets = packed_literals(&sub_offset(bounds));
+    let words: Vec<String> = (0..WORDS)
+        .map(|w| format!("a[{w}] + {} - b[{w}]", offsets[w]))
+        .collect();
+    format!(
+        "// a - b without carrying: fe_sub's multiple of p is added word by word, and no half of a\n\
+         // word borrows from the other. Only for fe_mul_wide.\n\
+         fn fe_sub_wide(a: Fe, b: Fe) -> Fe {{\n    return Fe({});\n}}\n",
+        words.join(",\n        ")
+    )
+}
+
+/// fe_mul with b from fe_add_wide or fe_sub_wide.
+fn fe_mul_wide(bounds: &[u64; N]) -> Generated {
+    let mut b = Body::default();
+    let x = param(&mut b, "a", bounds);
+    let y = param(&mut b, "b", &wide_bounds(bounds));
+    let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
+    let r = reduce(&mut b, &c);
+    ret(&mut b, &r);
+    Generated {
+        wgsl: format!(
+            "// (a * b) mod p, for b from fe_add_wide or fe_sub_wide.\n\
+             fn fe_mul_wide(a: Fe, b: Fe) -> Fe {{\n{}}}\n",
+            b.out
+        ),
+        out: bounds_of(&r),
+    }
+}
+
+/// a - b - c in one carry.
+fn fe_sub2(bounds: &[u64; N]) -> Generated {
+    let mut b = Body::default();
+    let d = neg_sum_offset(bounds);
+    let offsets = packed_literals(&d);
+    let words: Vec<String> = (0..WORDS)
+        .map(|w| format!("a[{w}] + {} - b[{w}] - c[{w}]", offsets[w]))
+        .collect();
+    let max: [u64; N] = std::array::from_fn(|k| bounds[k] + d[k]);
+    let s = unpack_words(&mut b, &words, &max);
+    let r = spread(&mut b, &s);
+    ret(&mut b, &r);
+    Generated {
+        wgsl: format!(
+            "// (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.\n\
+             fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {{\n{}}}\n",
+            b.out
+        ),
+        out: bounds_of(&r),
+    }
+}
+
 /// The limb bounds every generated function accepts and keeps to: the smallest bounds that
-/// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_add and fe_sub.
+/// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_add, fe_sub,
+/// fe_mul_wide and fe_sub2.
 pub fn limb_bounds() -> [u64; N] {
     let mut bounds = fe_from_u256().out;
     loop {
@@ -849,6 +936,8 @@ pub fn limb_bounds() -> [u64; N] {
             fe_sqr(&bounds).out,
             fe_add(&bounds).out,
             fe_sub(&bounds).out,
+            fe_mul_wide(&bounds).out,
+            fe_sub2(&bounds).out,
         ];
         let next: [u64; N] =
             std::array::from_fn(|k| outs.iter().map(|o| o[k]).fold(bounds[k], u64::max));
@@ -875,6 +964,10 @@ pub fn generate() -> String {
         fe_sqr(&bounds).wgsl,
         fe_add(&bounds).wgsl,
         fe_sub(&bounds).wgsl,
+        fe_add_wide(&bounds),
+        fe_sub_wide(&bounds),
+        fe_mul_wide(&bounds).wgsl,
+        fe_sub2(&bounds).wgsl,
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
         fe_top_word(&bounds),

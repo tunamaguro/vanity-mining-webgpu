@@ -86,3 +86,42 @@ fn store_result(i: u32, value: U256) {
         out[i * 8u + j] = value[j];
     }
 }
+
+@compute @workgroup_size(64)
+fn test_mul_wide(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&a) {
+        return;
+    }
+    store_result(i, fe_to_u256(fe_mul_wide(a[i], b[i])));
+}
+
+// fe_add_wide and fe_sub_wide, times 1 (fe_mul_wide is the only function that takes them).
+@compute @workgroup_size(64)
+fn test_add_wide(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&a) {
+        return;
+    }
+    store_result(i, fe_to_u256(fe_mul_wide(Fe(1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u), fe_add_wide(a[i], b[i]))));
+}
+
+@compute @workgroup_size(64)
+fn test_sub_wide(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&a) {
+        return;
+    }
+    store_result(i, fe_to_u256(fe_mul_wide(Fe(1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u), fe_sub_wide(a[i], b[i]))));
+}
+
+// a[i] - b[i] - c with c = a[n - 1 - i].
+@compute @workgroup_size(64)
+fn test_sub2(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    let n = arrayLength(&a);
+    if i >= n {
+        return;
+    }
+    store_result(i, fe_to_u256(fe_sub2(a[i], b[i], a[n - 1u - i])));
+}
