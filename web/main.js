@@ -10,13 +10,6 @@ const errorEl = $("error");
 
 let running = false;
 
-// Phones and tablets have much slower GPUs, and their drivers reset the GPU
-// sooner when one dispatch runs long, so start with lighter settings there.
-const isMobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-const DEFAULTS = isMobile
-  ? { threads: 4096, batch: 16, target: 100 }
-  : { threads: 65536, batch: 32, target: 200 };
-
 function readForm() {
   return {
     format: form.elements.format.value,
@@ -24,10 +17,9 @@ function readForm() {
     suffix: $("suffix").value.trim(),
     contains: $("contains").value.trim(),
     count: Math.max(1, parseInt($("count").value, 10) || 1),
-    // Empty or invalid fields fall back to the defaults for this device.
-    threads: Math.max(64, parseInt($("threads").value, 10) || DEFAULTS.threads),
-    batch: Math.min(512, Math.max(1, parseInt($("batch").value, 10) || DEFAULTS.batch)),
-    target: Math.max(16, parseInt($("target").value, 10) || DEFAULTS.target),
+    threads: Math.max(64, parseInt($("threads").value, 10) || 65536),
+    batch: Math.min(512, Math.max(1, parseInt($("batch").value, 10) || 32)),
+    target: Math.max(16, parseInt($("target").value, 10) || 200),
   };
 }
 
@@ -113,9 +105,6 @@ function showKey(key, f) {
   resultsEl.prepend(box);
 }
 
-const GPU_LOST = "the GPU stopped responding";
-const MIN_THREADS = 256;
-
 async function run() {
   const f = readForm();
   const err = validatePattern(f.format, f.prefix, f.suffix, f.contains);
@@ -124,54 +113,51 @@ async function run() {
   running = true;
   startBtn.disabled = true;
   stopBtn.disabled = false;
+  statusEl.textContent = "GPUを準備しています…";
+  let miner;
+  try {
+    miner = await WebMiner.create(f.format, f.prefix, f.suffix, f.contains, f.threads, f.batch);
+  } catch (e) {
+    errorEl.textContent = String(e.message ?? e);
+    statusEl.textContent = "";
+    running = false;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    return;
+  }
   const t0 = performance.now();
   let checked = 0;
   let found = 0;
-  let threads = f.threads;
-  let note = "";
-
-  // When the GPU resets (typically a dispatch that ran too long on a slow
-  // GPU), retry automatically with a quarter of the threads.
-  while (running && found < f.count) {
-    let miner;
-    try {
-      statusEl.textContent = `${note}GPUを準備しています… (スレッド数 ${threads})`;
-      miner = await WebMiner.create(f.format, f.prefix, f.suffix, f.contains, threads, f.batch);
-      statusEl.textContent = `${note}探索中… (スレッド数 ${threads})`;
-      while (running && found < f.count) {
-        const out = await miner.step(f.target);
-        checked += out.checked;
-        if (out.rejected > 0) console.warn(`${out.rejected} GPU hits failed CPU verification`);
-        for (const key of out.found) {
-          if (found >= f.count) break;
-          found++;
-          showKey(key, f);
-        }
-        const secs = (performance.now() - t0) / 1000;
-        const rate = checked / secs;
-        statusEl.textContent =
-          `${note}${miner.adapter} | ${human(rate)} keys/s | 試行 ${human(checked)} | ` +
-          `見つかった数 ${found}/${f.count} | 1件あたり約${duration(miner.expected / rate)} | 経過 ${duration(secs)}`;
+  try {
+    while (running && found < f.count) {
+      const out = await miner.step(f.target);
+      checked += out.checked;
+      if (out.rejected > 0) console.warn(`${out.rejected} GPU hits failed CPU verification`);
+      for (const key of out.found) {
+        if (found >= f.count) break;
+        found++;
+        showKey(key, f);
       }
-    } catch (e) {
-      const msg = String(e.message ?? e);
-      console.error(e);
-      if (msg.includes(GPU_LOST) && threads > MIN_THREADS && running) {
-        threads = Math.max(MIN_THREADS, Math.floor(threads / 4 / 64) * 64);
-        $("threads").value = threads;
-        note = `GPUが応答しなくなったため、スレッド数を${threads}に下げて再試行しました。\n`;
-        continue;
-      }
-      errorEl.textContent = msg;
-      break;
-    } finally {
-      miner?.free();
+      const secs = (performance.now() - t0) / 1000;
+      const rate = checked / secs;
+      statusEl.textContent =
+        `${miner.adapter} | ${human(rate)} keys/s | 試行 ${human(checked)} | ` +
+        `見つかった数 ${found}/${f.count} | 1件あたり約${duration(miner.expected / rate)} | 経過 ${duration(secs)}`;
     }
+  } catch (e) {
+    errorEl.textContent = String(e.message ?? e);
+    console.error(e);
+  } finally {
+    miner.free();
+    running = false;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
   }
-  running = false;
-  startBtn.disabled = false;
-  stopBtn.disabled = true;
 }
+
+// Phones and tablets have much slower GPUs, and their drivers reset the GPU
+// sooner when one dispatch runs long, so start with lighter settings there.
+const isMobile = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 
 async function showAdapter() {
   try {
@@ -196,9 +182,11 @@ async function main() {
   } else {
     showAdapter();
   }
-  $("threads").value = DEFAULTS.threads;
-  $("batch").value = DEFAULTS.batch;
-  $("target").value = DEFAULTS.target;
+  if (isMobile) {
+    $("threads").value = 4096;
+    $("batch").value = 16;
+    $("target").value = 100;
+  }
   await init();
   for (const id of ["prefix", "suffix", "contains"]) $(id).addEventListener("input", updateEstimate);
   form.elements.format.forEach((r) => r.addEventListener("change", updateEstimate));

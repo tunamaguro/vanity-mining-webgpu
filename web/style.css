@@ -16,7 +16,7 @@ details { margin: 1rem 0; }
 button { font-size: 1rem; padding: .5rem 1.2rem; border-radius: 4px; border: 1px solid #8886; cursor: pointer; }
 button[type=submit] { background: #7b3fe4; color: white; border-color: #7b3fe4; }
 button:disabled { opacity: .5; cursor: default; }
-#status { margin: 1rem 0; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
+#status { margin: 1rem 0; font-variant-numeric: tabular-nums; }
 .key { border: 1px solid #8884; border-radius: 6px; padding: .75rem; margin-bottom: .75rem; }
 .key div { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .5rem; align-items: center; margin: .2rem 0; }
 .key code { word-break: break-all; font-size: .9rem; }
