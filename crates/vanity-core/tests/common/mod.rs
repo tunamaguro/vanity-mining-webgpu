@@ -319,6 +319,15 @@ pub fn point_words(point: &ProjectivePoint) -> PointWords {
     out
 }
 
+/// x as 32 big-endian bytes, the form nip19::npub takes.
+pub fn be_bytes(x: &U256) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    for (chunk, limb) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(x.iter().rev()) {
+        *chunk = limb.to_be_bytes();
+    }
+    bytes
+}
+
 pub fn hex(words: &[u32]) -> String {
     let words: Vec<String> = words.iter().rev().map(|w| format!("{w:08x}")).collect();
     words.join("_")

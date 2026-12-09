@@ -28,6 +28,8 @@ pub enum ErrorKind {
     ShaderRejected,
     /// Results could not be copied back from the GPU.
     Readback,
+    /// A search pattern cannot be used; the note says why.
+    InvalidPattern,
 }
 
 impl fmt::Display for ErrorKind {
@@ -37,6 +39,7 @@ impl fmt::Display for ErrorKind {
             Self::DeviceUnavailable => "could not open the GPU device",
             Self::ShaderRejected => "the GPU rejected the search shader",
             Self::Readback => "could not read results back from the GPU",
+            Self::InvalidPattern => "invalid pattern",
         })
     }
 }

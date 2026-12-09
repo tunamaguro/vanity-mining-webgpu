@@ -16,3 +16,10 @@ pub const POINT: &str = include_str!("shaders/point.wgsl");
 
 /// The key search kernel (`search`). Goes after [`U256`], [`FIELD`] and [`POINT`].
 pub const SEARCH: &str = include_str!("shaders/search.wgsl");
+
+/// npub characters of a public key (`NpubChars`, `npub_chars`). Goes after [`U256`].
+pub const NPUB: &str = include_str!("shaders/npub.wgsl");
+
+/// Matching npub characters against the patterns (`Condition`, `matching_group`).
+/// Goes after [`NPUB`].
+pub const PATTERN: &str = include_str!("shaders/pattern.wgsl");
