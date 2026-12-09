@@ -220,7 +220,13 @@ impl Search {
         });
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
-            contents: &to_bytes(table_points(batch).as_flattened()),
+            contents: &to_bytes(
+                table_points(batch)
+                    .iter()
+                    .flat_map(fe_point_words)
+                    .collect::<Vec<u32>>()
+                    .as_slice(),
+            ),
             usage: wgpu::BufferUsages::STORAGE,
         });
         // The count, then HIT_CAPACITY hits.
@@ -608,18 +614,18 @@ fn centre(base: Scalar, batch: u32) -> Scalar {
     base + Scalar::from(u64::from(batch - 1))
 }
 
-/// What a round adds to a centre: j·G for j = 1..batch − 1, then (2·batch − 1)·G to get to the
-/// next centre.
+/// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for
+/// j = 1..batch − 1.
 fn table_points(batch: u32) -> Vec<PointWords> {
     let mut projective = Vec::with_capacity(batch as usize);
+    projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
+        2 * batch - 1,
+    ))));
     let mut point = ProjectivePoint::GENERATOR;
     for _ in 1..batch {
         projective.push(point);
         point += ProjectivePoint::GENERATOR;
     }
-    projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
-        2 * batch - 1,
-    ))));
     let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
     ProjectivePoint::batch_normalize(&projective, &mut affine);
     affine
@@ -648,6 +654,25 @@ fn point_words(point: &AffinePoint) -> Option<PointWords> {
         words[8 + j] = u32::from_be_bytes(y[bytes].try_into().unwrap());
     }
     Some(words)
+}
+
+/// The point in `FePoint` form (`shaders/point.wgsl`): x and then y, each as the 20 limbs of
+/// 13 bits of `shaders/field_limbs.wgsl`, lowest first, two limbs to a word.
+fn fe_point_words(point: &PointWords) -> [u32; 20] {
+    let mut packed = [0; 20];
+    for (coordinate, words) in point.as_chunks::<8>().0.iter().enumerate() {
+        for k in 0..20 {
+            let bit = 13 * k;
+            let (word, shift) = (bit / 32, bit % 32);
+            let mut value = u64::from(words[word]);
+            if word + 1 < 8 {
+                value |= u64::from(words[word + 1]) << 32;
+            }
+            let limb = ((value >> shift) & 0x1fff) as u32;
+            packed[10 * coordinate + k / 2] |= limb << (16 * (k % 2));
+        }
+    }
+    packed
 }
 
 /// A one-shot channel whose receiving end is a future, to await wgpu's callbacks on any

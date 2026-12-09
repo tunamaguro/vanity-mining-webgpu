@@ -1,8 +1,9 @@
 // Points on secp256k1, the curve y^2 = x^3 + 7 over the field mod p (field.wgsl).
 //
-// Needs u256.wgsl and field.wgsl in front of it. A point is affine (x, y) with reduced
-// coordinates. The point at infinity (the "zero" of point addition) has no representation
-// here, so each function says which inputs it accepts.
+// Needs u256.wgsl and field.wgsl in front of it. A Point is affine (x, y) with canonical
+// coordinates (in [0, p), as U256), the form buffers hold; an FePoint has the coordinates as
+// field.wgsl's Fe limbs, for arithmetic. The point at infinity (the "zero" of point addition)
+// has no representation here, so each function says which inputs it accepts.
 //
 // Check it with `cat u256.wgsl field.wgsl point.wgsl | naga --stdin-file-path point.wgsl`
 // (in src/shaders), and the behaviour with `cargo test --test point`.
@@ -10,6 +11,11 @@
 struct Point {
     x: U256,
     y: U256,
+}
+
+struct FePoint {
+    x: Fe,
+    y: Fe,
 }
 
 // The generator G that public keys are multiples of.
@@ -32,8 +38,16 @@ const BETA = U256(
     0xac3434e9u, 0x6e64479eu, 0x657c0710u, 0x7ae96a2bu,
 );
 
+fn fe_point(p: Point) -> FePoint {
+    return FePoint(fe_from_u256(p.x), fe_from_u256(p.y));
+}
+
+fn canonical_point(p: FePoint) -> Point {
+    return Point(fe_to_u256(p.x), fe_to_u256(p.y));
+}
+
 // p + q, for p != q and p != -q (that is, p.x != q.x).
-fn point_add(p: Point, q: Point) -> Point {
+fn point_add(p: FePoint, q: FePoint) -> FePoint {
     let y_sub = fe_sub(q.y, p.y);
     let x_sub = fe_sub(q.x, p.x);
     let L = fe_mul(y_sub, fe_inv(x_sub));
@@ -44,11 +58,11 @@ fn point_add(p: Point, q: Point) -> Point {
 
     var y3 = fe_mul(L, fe_sub(p.x, x3));
     y3 = fe_sub(y3, p.y);
-    return Point(x3, y3);
+    return FePoint(x3, y3);
 }
 
 // 2 * p. secp256k1 has no point with y = 0, so this works for every point.
-fn point_double(p: Point) -> Point {
+fn point_double(p: FePoint) -> FePoint {
     let xx = fe_sqr(p.x);
     let three_xx = fe_add(fe_add(xx, xx), xx);   // 3x²
     let two_y = fe_add(p.y, p.y);                // 2y
@@ -59,5 +73,5 @@ fn point_double(p: Point) -> Point {
 
     var y3 = fe_mul(L, fe_sub(p.x, x3));
     y3 = fe_sub(y3, p.y);
-    return Point(x3, y3);
+    return FePoint(x3, y3);
 }

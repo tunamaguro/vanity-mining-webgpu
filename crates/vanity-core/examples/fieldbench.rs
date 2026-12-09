@@ -6,8 +6,9 @@
 //! WGPU_ADAPTER_NAME=nvidia cargo run --release -p vanity-core --example fieldbench
 //! ```
 //!
-//! Every kernel runs a chain of fe_mul per thread, written with `sites` calls in the loop
-//! body, so the total work is the same and only the code size changes.
+//! Every kernel runs a chain of one operation (fe_mul, fe_sqr, fe_sub) per thread, written with
+//! `sites` calls in the loop body, so the total work is the same and only the code size
+//! changes.
 
 use std::time::Instant;
 
@@ -26,7 +27,7 @@ fn main() {
     let threads = args
         .first()
         .map_or(THREADS, |t| t.parse().expect("threads"));
-    // Kernels from files: each defines `bench` over `data: array<U256>`, doing MULS fe_mul.
+    // Kernels from files: each defines `bench` over `data: array<U256>`, doing MULS operations.
     if args.len() > 1 {
         for path in &args[1..] {
             let kernel = std::fs::read_to_string(path).expect("a WGSL file");
@@ -40,30 +41,36 @@ fn main() {
         }
         return;
     }
-    for sites in [1u32, 2, 4, 8] {
-        let mut body = String::new();
-        for _ in 0..sites {
-            body.push_str("        a = fe_mul(a, b);\n");
-        }
-        let kernel = format!(
-            "@group(0) @binding(0) var<storage, read_write> data: array<U256>;
+    for (name, op) in [
+        ("fe_mul", "a = fe_mul(a, b);"),
+        ("fe_sqr", "a = fe_sqr(a);"),
+        ("fe_sub", "a = fe_sub(a, b);"),
+    ] {
+        for sites in [1u32, 4] {
+            let mut body = String::new();
+            for _ in 0..sites {
+                body.push_str(&format!("        {op}\n"));
+            }
+            let kernel = format!(
+                "@group(0) @binding(0) var<storage, read_write> data: array<U256>;
 @compute @workgroup_size(64)
 fn bench(@builtin(global_invocation_id) id: vec3<u32>) {{
-    var a = data[id.x];
-    let b = data[id.x + 1u];
+    var a = fe_from_u256(data[id.x]);
+    let b = fe_from_u256(data[id.x + 1u]);
     for (var i = 0u; i < {}u; i++) {{
 {body}    }}
-    data[id.x] = a;
+    data[id.x] = fe_to_u256(a);
 }}",
-            MULS / sites
-        );
-        let source = [shader::U256, shader::FIELD, &kernel].join("\n");
-        let (compile, rate) = run(&gpu, &source, threads);
-        println!(
-            "fe_mul sites {sites}: {:.3} G fe_mul/s (first dispatch after {:.2} s)",
-            rate / 1e9,
-            compile
-        );
+                MULS / sites
+            );
+            let source = [shader::U256, shader::FIELD, &kernel].join("\n");
+            let (compile, rate) = run(&gpu, &source, threads);
+            println!(
+                "{name} sites {sites}: {:.3} G/s (first dispatch after {:.2} s)",
+                rate / 1e9,
+                compile
+            );
+        }
     }
 }
 

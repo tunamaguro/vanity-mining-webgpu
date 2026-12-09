@@ -1,15 +1,28 @@
-//! Checks shaders/field.wgsl (with the generated field_mul.wgsl) against num-bigint mod p.
+//! Checks shaders/field.wgsl (with the generated field_limbs.wgsl) against num-bigint mod p.
 //!
-//! Inputs are reduced field elements (edge values and random ones). A failure prints the first
-//! wrong case most significant word first; `b` is unused by `fe_sqr` and `fe_inv`.
+//! The `fe_*` tests give reduced field elements (edge values and random ones) as U256, turned
+//! into limbs and the result back into its canonical U256 on the GPU. The `limbs_*` tests give
+//! the limbs directly, anywhere within the bounds tests/fieldgen worked out (including all of
+//! them at their bounds), which is what the field arithmetic sees in the middle of a
+//! computation. A failure prints the first wrong case most significant word first; `b` is
+//! unused by `fe_sqr` and `fe_inv`.
 
 mod common;
+mod fieldgen;
 
-use common::{P, U256, big, check, limbs, pairs};
+use common::{P, SplitMix64, U256, big, check, check_with, hex, limbs, pairs};
+use fieldgen::{BITS, N, WORDS};
 use num_bigint::BigUint;
 use vanity_core::shader;
 
 const KERNELS: &str = include_str!("shaders/field_test.wgsl");
+const LIMB_KERNELS: &str = include_str!("shaders/limbs_test.wgsl");
+
+/// Limbs, one per word.
+type Limbs = [u32; N];
+
+/// Limbs as the shader's `Fe`.
+type Fe = [u32; WORDS];
 
 #[test]
 fn fe_add() {
@@ -35,6 +48,129 @@ fn fe_sqr() {
 fn fe_inv() {
     // 0^(p-2) is 0, which is what the shader returns for 0 as well.
     check_field("fe_inv", |x, _, p| x.modpow(&(p - 2u8), p));
+}
+
+#[test]
+fn limbs_to_u256() {
+    check_limbs("to_u256", |x, _, p| x % p);
+}
+
+#[test]
+fn limbs_add() {
+    check_limbs("add", |x, y, p| (x + y) % p);
+}
+
+#[test]
+fn limbs_sub() {
+    check_limbs("sub", |x, y, p| (x % p + p - y % p) % p);
+}
+
+#[test]
+fn limbs_mul() {
+    check_limbs("mul", |x, y, p| (x * y) % p);
+}
+
+#[test]
+fn limbs_sqr() {
+    check_limbs("sqr", |x, _, p| (x * x) % p);
+}
+
+/// Runs `test_<name>` of limbs_test.wgsl on loose limbs and compares with
+/// `reference(a, b, p)`, where a and b are the values of the limbs.
+fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
+    let (a, b) = limb_pairs();
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
+    let (a_words, b_words) = (words(&a), words(&b));
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
+    let got = common::run(
+        gpu,
+        &source,
+        &format!("test_{name}"),
+        &[&a_words, &b_words],
+        a.len() * 8,
+        a.len() as u32,
+    );
+    let p = big(&P);
+    let expected: Vec<u32> = a
+        .iter()
+        .zip(&b)
+        .flat_map(|(x, y)| limbs::<8>(&reference(&value(x), &value(y), &p)))
+        .collect();
+    check_with(name, &got, &expected, 8, |i, expected, got| {
+        format!(
+            "  a        = {:?}\n  \
+             b        = {:?}\n  \
+             expected = {}\n  \
+             got      = {}",
+            a[i],
+            b[i],
+            hex(expected),
+            hex(got),
+        )
+    });
+}
+
+/// The limbs as the words of an `Fe`: two to a word.
+fn fe_words(limbs: &Limbs) -> Fe {
+    std::array::from_fn(|w| limbs[2 * w] | (limbs[2 * w + 1] << 16))
+}
+
+/// The number the limbs stand for: the sum of limb k · 2^(13k).
+fn value(fe: &Limbs) -> BigUint {
+    fe.iter()
+        .enumerate()
+        .map(|(k, &limb)| BigUint::from(limb) << (BITS as usize * k))
+        .sum()
+}
+
+/// Every pair of some edge cases (zero, every limb at its bound, one limb at its bound, ...),
+/// then 2000 pairs of random limbs within the bounds.
+fn limb_pairs() -> (Vec<Limbs>, Vec<Limbs>) {
+    let bounds = fieldgen::limb_bounds();
+    let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
+    let mut edges: Vec<Limbs> = vec![
+        [0; N],
+        at_bound,
+        std::array::from_fn(|k| if k % 2 == 0 { at_bound[k] } else { 0 }),
+        std::array::from_fn(|k| if k % 2 == 1 { at_bound[k] } else { 0 }),
+        std::array::from_fn(|k| if k + 1 == N { at_bound[k] } else { 0 }),
+        // p itself, and p - 1, in exact limbs.
+        fe_from(&big(&P)),
+        fe_from(&(big(&P) - 1u8)),
+    ];
+    for k in 0..N {
+        let mut fe = [0; N];
+        fe[k] = at_bound[k];
+        edges.push(fe);
+    }
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for x in &edges {
+        for y in &edges {
+            a.push(*x);
+            b.push(*y);
+        }
+    }
+    let mut rng = SplitMix64(0x11b5);
+    let random = |rng: &mut SplitMix64| -> Limbs {
+        std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32)
+    };
+    for _ in 0..2000 {
+        a.push(random(&mut rng));
+        b.push(random(&mut rng));
+    }
+    (a, b)
+}
+
+/// The exact 13-bit limbs of a value below 2^260.
+fn fe_from(value: &BigUint) -> Limbs {
+    std::array::from_fn(|k| {
+        let limb = (value >> (BITS as usize * k)) & BigUint::from(fieldgen::MASK);
+        u32::try_from(limb).unwrap()
+    })
 }
 
 /// Runs `test_<name>` on field elements and compares with `reference(a, b, p)`.

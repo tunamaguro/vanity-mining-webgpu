@@ -25,6 +25,9 @@
 // so two keys share about 3 multiplications for their inverse and 1/BATCH of an inversion.
 // Only x is computed for the keys that are checked; y only for the next centre.
 //
+// All of this is on the loose Fe limbs of field_limbs.wgsl. Only the x that are matched against
+// the patterns, and the point stored at the end, become canonical U256 values.
+//
 // Every x checked stands for three keys. secp256k1 has a cube root of 1 mod p, BETA, and one
 // mod n, LAMBDA, with LAMBDA * (x, y) = (BETA * x, y). The npub only depends on x, so with the
 // key K at x, the keys LAMBDA * K and LAMBDA^2 * K are at BETA * x and BETA^2 * x =
@@ -36,7 +39,7 @@
 // the whole round would come out wrong, and the CPU would reject anything it reported.
 //
 // A key that matches only leaves a note in `hits` saying where it was (lane, key offset in
-// this dispatch, group): the CPU rebuilds the secret key from that and checks the match again
+// this dispatch, power of LAMBDA, group): the CPU rebuilds the secret key from that and checks the match again
 // before trusting it.
 //
 // Check it with `cargo test --test search`.
@@ -73,13 +76,13 @@ struct Hits {
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
 @group(0) @binding(3) var<storage, read_write> hits: Hits;
-// table[j] = (j + 1) G for j < HALF, and table[HALF] = KEYS G.
-@group(0) @binding(4) var<storage, read> table: array<Point>;
+// table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs.
+@group(0) @binding(4) var<storage, read> table: array<FePoint>;
 
 // Checks the keys at x, BETA * x and BETA^2 * x.
-fn check(x: U256, lane: u32, step: u32) {
-    let x1 = fe_mul(x, BETA);
-    let x2 = fe_sub(U256(), fe_add(x, x1));
+fn check(x: Fe, lane: u32, step: u32) {
+    let x1 = fe_mul(x, fe_from_u256(BETA));
+    let x2 = fe_sub(Fe(), fe_add(x, x1));
     for (var power = 0u; power < 3u; power++) {
         var xp = x;
         if power == 1u {
@@ -87,7 +90,7 @@ fn check(x: U256, lane: u32, step: u32) {
         } else if power == 2u {
             xp = x2;
         }
-        let group = matching_group(xp);
+        let group = matching_group(fe_to_u256(xp));
         if group != NO_MATCH {
             // Other threads may be recording hits at the same moment. atomicAdd returns the
             // count from before this thread's increment, so every hit gets its own slot.
@@ -114,41 +117,54 @@ fn search(
     }
 
     // The centre.
-    var p = points[lane];
-    var prod: array<U256, BATCH>;
+    var p = fe_point(points[lane]);
+    // prod[j], the 10 words of its Fe split over three arrays (words 0-3, 4-7 and 8-9). As
+    // one array of Fe, the UHD 770 got slower with every increase of BATCH (70 Mkeys/s at 32,
+    // 55 at 128); split like this, it runs at 94 and 85. Arrays whose elements are vectors
+    // seem to be what its compiler handles best.
+    var prod_a: array<vec4<u32>, BATCH>;
+    var prod_b: array<vec4<u32>, BATCH>;
+    var prod_c: array<vec2<u32>, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
         let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
         var acc = fe_sub(table[0].x, p.x);
-        prod[0] = acc;
+        prod_a[0] = vec4(acc[0], acc[1], acc[2], acc[3]);
+        prod_b[0] = vec4(acc[4], acc[5], acc[6], acc[7]);
+        prod_c[0] = vec2(acc[8], acc[9]);
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
             acc = fe_mul(acc, fe_sub(table[j].x, p.x));
-            prod[j] = acc;
+            prod_a[j] = vec4(acc[0], acc[1], acc[2], acc[3]);
+            prod_b[j] = vec4(acc[4], acc[5], acc[6], acc[7]);
+            prod_c[j] = vec2(acc[8], acc[9]);
         }
         var inv = fe_inv(acc);
 
-        var next: Point;
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
             var inv_k = inv;
             if k > 0u {
-                inv_k = fe_mul(inv, prod[k - 1u]);
+                let a = prod_a[k - 1u];
+                let b = prod_b[k - 1u];
+                let c = prod_c[k - 1u];
+                inv_k = fe_mul(inv, Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y));
                 inv = fe_mul(inv, fe_sub(table[k].x, p.x));
             }
             let q = table[k];
             // Two passes for every table entry, with one check between them (the shader stays
-            // small that way). For table[j - 1] = jG they check C + jG, then C - jG, whose
-            // slope uses -q.y. For table[HALF] = KEYS G, the first pass makes the next centre
-            // instead, and the second checks the centre C itself.
-            let is_next = k == HALF;
+            // small that way). For table[k] = kG they check C + kG, then C - kG, whose slope
+            // uses -q.y. table[0] = KEYS G comes last: the first pass checks the centre C
+            // itself, and the second moves p on to the next centre. Nothing of the round is
+            // needed after that, so p can change in place.
+            let is_next = k == 0u;
             for (var sign = 0u; sign < 2u; sign++) {
-                let minus = sign == 1u;
+                let minus = sign == 1u && !is_next;
                 var x = p.x;
                 var step = centre;
-                if !(is_next && minus) {
-                    var dy: U256;
+                if !(is_next && sign == 0u) {
+                    var dy: Fe;
                     if minus {
                         dy = fe_add(q.y, p.y);
                     } else {
@@ -158,15 +174,14 @@ fn search(
                     let lambda = fe_mul(dy, inv_k);
                     x = fe_sub(fe_sub(fe_sqr(lambda), p.x), q.x);
                     if is_next {
-                        next = Point(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
+                        p = FePoint(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
                         continue;
                     }
-                    step = select(centre + j, centre - j, minus);
+                    step = select(centre + k, centre - k, minus);
                 }
                 check(x, lane, step);
             }
         }
-        p = next;
     }
-    points[lane] = p;
+    points[lane] = canonical_point(p);
 }

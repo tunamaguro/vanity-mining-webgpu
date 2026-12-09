@@ -158,13 +158,15 @@ fn measure(
     Some((median, one))
 }
 
-/// Runs one dispatch and returns how many keys it checked.
+/// Runs one dispatch and returns how many keys it checked. A match is rare with the default
+/// patterns but does happen at billions of keys per second; it is printed (to stderr, without
+/// the secret key) and the timing goes on, since finding it is part of the work being timed.
 fn advance(search: &mut Search, steps: u32) -> u64 {
     let batch = pollster::block_on(search.advance(steps)).expect("dispatch");
-    assert!(
-        batch.found.is_empty(),
-        "the bench patterns should not match: {batch:?}"
-    );
+    for found in &batch.found {
+        eprintln!("# found {found:?}");
+    }
+    assert_eq!(batch.dropped, 0, "the bench patterns should match rarely");
     search.keys_per_advance(steps)
 }
 

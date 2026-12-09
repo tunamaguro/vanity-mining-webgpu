@@ -15,7 +15,7 @@ cargo test
 naga crates/vanity-core/tests/smoke.wgsl   # WGSL の検証 (出力ファイルを渡すと SPIR-V / HLSL / MSL に変換)
 ```
 
-`crates/vanity-core/src/shaders/field_mul.wgsl` (体の乗算と二乗) は `tests/codegen.rs` が生成したファイルです。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します (ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致するかを確かめます)。
+`crates/vanity-core/src/shaders/field_limbs.wgsl` (体の元の 13bit limb 表現と、その加減乗算・変換) は `tests/fieldgen/` が生成したファイルです。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します (ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致するかを確かめます)。生成器は各値の上限を追って 32bit を超えないことを確かめ、`tests/field.rs` はその上限いっぱいの limb でも試します。
 
 速さは `cargo run --release -p vanity-core --example bench -- --sweep` で測ります (`--batch`、`--threads`、`--pattern` などは `examples/bench.rs` の先頭を参照)。`--example fieldbench` は体の乗算だけの速さを比べるためのものです。
 

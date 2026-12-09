@@ -1,11 +1,13 @@
 // Arithmetic in secp256k1's base field: integers mod p, p = 2^256 - 2^32 - 977.
 //
-// Needs u256.wgsl in front of it. A field element is a U256 in [0, p): every function
-// takes fully reduced values and returns a fully reduced value.
+// Needs u256.wgsl in front of it, and field_limbs.wgsl after it (shader.rs appends it). A
+// field element is an Fe: 20 limbs of 13 bits, kept loose between operations (see
+// field_limbs.wgsl, which has fe_add, fe_sub, fe_mul, fe_sqr and the conversions to and from
+// U256). fe_to_u256 gives the canonical value in [0, p).
 //
 // Useful identity: 2^256 = p + 2^32 + 977, so 2^256 ≡ 2^32 + 977 (mod p).
 //
-// Check it with `cat u256.wgsl field.wgsl field_mul.wgsl | naga --stdin-file-path field.wgsl`
+// Check it with `cat u256.wgsl field.wgsl field_limbs.wgsl | naga --stdin-file-path field.wgsl`
 // (in src/shaders), and the behaviour with `cargo test --test field`.
 
 const P = U256(
@@ -13,37 +15,9 @@ const P = U256(
     0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
 );
 
-// (a + b) mod p
-fn fe_add(a: U256, b: U256) -> U256 {
-    let x = u256_add(a, b);
-    let y = u256_sub(x.value, P);
-
-    if x.carry == 1 {
-        return y.value;
-    } else if y.carry == 0 {
-        return y.value;
-    } else {
-        return x.value;
-    }
-}
-
-// (a - b) mod p
-fn fe_sub(a: U256, b: U256) -> U256 {
-    let x = u256_sub(a, b);
-    let y = u256_add(x.value, P);
-    if x.carry == 0 {
-        return x.value;
-    } else {
-        return y.value;
-    }
-}
-
 // c = 2^256 - p = 2^32 + 977: what is left over when one p is taken out of 2^256.
 // As limbs (little-endian, so the low limb comes first): [977, 1, 0, 0, 0, 0, 0, 0].
 const C = U256(0x3d1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u);
-
-// fe_mul(a, b) = (a * b) mod p and fe_sqr(a) = (a * a) mod p are generated, in
-// field_mul.wgsl (shader.rs appends it to this file).
 
 // The inverse of a, as a^(p - 2) mod p (Fermat's little theorem). fe_inv(0) = 0.
 //
@@ -57,7 +31,7 @@ const C = U256(0x3d1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u);
 // because written out the 30 calls make the shader several times bigger once the compiler
 // inlines them: much slower to compile, and slower to run on GPUs with small instruction
 // caches.
-fn fe_inv(a: U256) -> U256 {
+fn fe_inv(a: Fe) -> Fe {
     var t = a;
     var x2 = a;
     var x3 = a;

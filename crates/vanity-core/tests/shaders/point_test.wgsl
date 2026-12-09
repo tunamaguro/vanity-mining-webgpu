@@ -18,7 +18,7 @@ fn test_point_add(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&ps) {
         return;
     }
-    store_point(i, point_add(ps[i], qs[i]));
+    store_point(i, canonical_point(point_add(fe_point(ps[i]), fe_point(qs[i]))));
 }
 
 @compute @workgroup_size(64)
@@ -27,7 +27,7 @@ fn test_point_double(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&ps) {
         return;
     }
-    store_point(i, point_double(ps[i]));
+    store_point(i, canonical_point(point_double(fe_point(ps[i]))));
 }
 
 fn store_point(i: u32, point: Point) {
