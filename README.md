@@ -46,6 +46,12 @@ wasm-bindgen --target web --no-typescript --out-dir crates/vanity-web/www/pkg \
 python3 -m http.server -d crates/vanity-web/www 8000
 ```
 
+### GitHub Pages
+
+`.github/workflows/pages.yml` は main への push (または手動実行) で `nix build .#web` を実行し、できたサイトを GitHub Pages に公開します。
+有効にするには、リポジトリの Settings → Pages で Source を「GitHub Actions」にしておく必要があります。
+公開先は `https://<ユーザー名>.github.io/<リポジトリ名>/` で、ページ内のパスはすべて相対なのでこのサブディレクトリでもそのまま動きます。
+
 ## 開発環境
 
 ```sh
