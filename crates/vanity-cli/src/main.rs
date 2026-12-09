@@ -331,8 +331,11 @@ impl Progress {
     }
 }
 
-/// 1234567 → "1.2M".
+/// 1234567 → "1.2M"; beyond the units, 1.2e21.
 fn human(n: f64) -> String {
+    if n >= 1e21 {
+        return format!("{n:.1e}");
+    }
     const UNITS: [(f64, &str); 6] = [
         (1e18, "E"),
         (1e15, "P"),
@@ -356,9 +359,12 @@ fn duration(seconds: f64) -> String {
         (60.0, "min"),
         (1.0, "s"),
     ];
+    if seconds >= 1e3 * UNITS[0].0 {
+        return format!("{} years", human(seconds / UNITS[0].0));
+    }
     match UNITS.iter().find(|(scale, _)| seconds >= *scale) {
         Some((scale, unit)) => format!("{:.1} {unit}", seconds / scale),
-        None => format!("{:.1} s", seconds),
+        None => format!("{:.0} ms", seconds * 1e3),
     }
 }
 

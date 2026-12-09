@@ -241,11 +241,14 @@ impl Patterns {
     /// Roughly the chance that a random key matches at least one group, taking the groups to
     /// be independent. On average a match turns up every `1 / probability` keys.
     pub fn probability(&self) -> f64 {
-        1.0 - self
+        // 1 − Π(1 − p), through logarithms: written out directly, 1 − p rounds to 1 once p is
+        // below about 1e-16 (an 11-character prefix), and the whole thing to 0.
+        let log_none = self
             .0
             .iter()
-            .map(|group| 1.0 - group.probability())
-            .product::<f64>()
+            .map(|group| (-group.probability()).ln_1p())
+            .sum::<f64>();
+        -log_none.exp_m1()
     }
 
     /// The index of the first group that holds for `npub` (a whole `npub1...` string).
@@ -349,13 +352,35 @@ mod tests {
 
     #[test]
     fn probabilities() {
-        let p = |s: &str| Patterns::new(vec![group(s)]).unwrap().probability();
-        assert_eq!(p("prefix:zap"), 1.0 / 32768.0);
-        assert_eq!(p("prefix:zap,suffix:q"), 1.0 / 32768.0 / 32.0);
-        assert_eq!(p("contains:q"), 1.0);
-        assert_eq!(p("contains:qq"), 57.0 / 1024.0);
-        let either = Patterns::new(vec![group("prefix:q"), group("prefix:p")]).unwrap();
-        assert!((either.probability() - (1.0 - (31.0f64 / 32.0).powi(2))).abs() < 1e-12);
+        // Patterns::probability goes through logarithms, which costs the last bit or so.
+        #[track_caller]
+        fn close(got: f64, expected: f64) {
+            assert!(
+                (got / expected - 1.0).abs() < 1e-12,
+                "probability {got:e}, expected {expected:e}"
+            );
+        }
+        let p = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| group(g)).collect();
+            Patterns::new(groups).unwrap().probability()
+        };
+        close(p(&["prefix:zap"]), 1.0 / 32768.0);
+        close(p(&["prefix:zap,suffix:q"]), 1.0 / 32768.0 / 32.0);
+        close(p(&["contains:q"]), 1.0);
+        close(p(&["contains:qq"]), 57.0 / 1024.0);
+        close(p(&["prefix:q", "prefix:p"]), 1.0 - (31.0f64 / 32.0).powi(2));
+        close(p(&["contains:q", "prefix:p"]), 1.0);
+
+        // Long patterns keep their tiny probabilities instead of rounding to 0.
+        for len in [10, 20, 51] {
+            let text = "q".repeat(len);
+            let one = 32f64.powi(-(len as i32));
+            close(p(&[&format!("prefix:{text}")]), one);
+            close(
+                p(&[&format!("prefix:{text}"), &format!("suffix:{text}")]),
+                2.0 * one,
+            );
+        }
     }
 
     #[test]
