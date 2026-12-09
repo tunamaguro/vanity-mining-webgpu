@@ -1,8 +1,6 @@
 {
   lib,
   pkgs,
-  stdenv,
-  vulkan-loader,
   crane,
   rustToolchainFor,
   profile ? "release",
@@ -16,15 +14,11 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources root)
-      # WGSL shaders are pulled in with include_str!.
-      (lib.fileset.fileFilter (file: file.hasExt "wgsl") root)
     ];
   };
 
   commonArgs = {
     inherit src;
-    pname = "vanity-mining-webgpu";
-    version = "0.1.0";
     strictDeps = true;
     buildInputs = [ ];
     nativeBuildInputs = [ ];
@@ -34,7 +28,7 @@ let
 
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-  mainProgram = "nostr-vanity";
+  mainProgram = (craneLib.crateNameFromCargoToml { inherit src; }).pname;
 in
 craneLib.buildPackage (
   commonArgs
@@ -43,11 +37,6 @@ craneLib.buildPackage (
 
     # Tests run explicitly via `checks.test`, not on every package build.
     doCheck = false;
-
-    # wgpu dlopens libvulkan at runtime; make it findable from the Nix store.
-    postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
-      patchelf --add-rpath ${lib.makeLibraryPath [ vulkan-loader ]} $out/bin/nostr-vanity
-    '';
 
     passthru = {
       inherit

@@ -13,7 +13,6 @@
     {
       checks = {
         build = config.packages.default;
-        web = config.packages.web;
 
         clippy = craneLib.cargoClippy (
           checkArgs
