@@ -215,23 +215,41 @@ pub fn pairs(
 /// Panics with the first case whose words differ, printing every number most significant
 /// word first.
 pub fn check(name: &str, a: &[U256], b: &[U256], got: &[u32], expected: &[u32], words: usize) {
-    let case = |output: &[u32], i: usize| output[i * words..(i + 1) * words].to_vec();
-    let wrong: Vec<usize> = (0..a.len())
-        .filter(|&i| case(got, i) != case(expected, i))
-        .collect();
-    if let Some(&i) = wrong.first() {
-        panic!(
-            "{name}: {} of {} cases are wrong. First is case {i}:\n  \
-             a        = {}\n  \
+    check_with(name, got, expected, words, |i, expected, got| {
+        format!(
+            "  a        = {}\n  \
              b        = {}\n  \
              expected = {}\n  \
              got      = {}",
-            wrong.len(),
-            a.len(),
             hex(&a[i]),
             hex(&b[i]),
-            hex(&case(expected, i)),
-            hex(&case(got, i)),
+            hex(expected),
+            hex(got),
+        )
+    });
+}
+
+/// Like [`check`], but `describe(i, expected, got)` formats the first wrong case.
+pub fn check_with(
+    name: &str,
+    got: &[u32],
+    expected: &[u32],
+    words: usize,
+    describe: impl Fn(usize, &[u32], &[u32]) -> String,
+) {
+    assert_eq!(got.len(), expected.len(), "{name}: output length");
+    fn case(output: &[u32], i: usize, words: usize) -> &[u32] {
+        &output[i * words..(i + 1) * words]
+    }
+    let cases = expected.len() / words;
+    let wrong: Vec<usize> = (0..cases)
+        .filter(|&i| case(got, i, words) != case(expected, i, words))
+        .collect();
+    if let Some(&i) = wrong.first() {
+        panic!(
+            "{name}: {} of {cases} cases are wrong. First is case {i}:\n{}",
+            wrong.len(),
+            describe(i, case(expected, i, words), case(got, i, words)),
         );
     }
 }
