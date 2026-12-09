@@ -15,11 +15,7 @@ env_logger = "0.11"
 num-bigint = "0.5"
 bech32 = "0.12"
 lexopt = "0.3"
-k256 = { version = "0.14", default-features = false, features = [
-  "arithmetic",
-  "precomputed-tables",
-  "std",
-] }
+k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 
 [profile.flamegraph]
 inherits = "release"

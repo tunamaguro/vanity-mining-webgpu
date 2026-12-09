@@ -5,6 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["os-rng"]
+# Search::random and Search::reseed, which draw base keys from the operating system's random
+# number generator through k256's std support (getrandom). It also turns on k256's precomputed
+# tables for k·G, which need that std support too. The browser build leaves this off and passes
+# in random bytes from crypto.getRandomValues instead.
+os-rng = ["k256/std", "k256/precomputed-tables"]
+
 [dependencies]
 bech32.workspace = true
 k256.workspace = true

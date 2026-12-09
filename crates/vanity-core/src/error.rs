@@ -129,9 +129,25 @@ impl Error {
     }
 }
 
+/// The kind only. With `{:#}`, a one-line message for users instead: the kind, then every note
+/// from the outermost link to the innermost, then the foreign error and its sources, joined by
+/// ": " (no locations).
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self.kind(), f)
+        fmt::Display::fmt(self.kind(), f)?;
+        if f.alternate() {
+            for link in self.links() {
+                if let Some(note) = &link.note {
+                    write!(f, ": {note}")?;
+                }
+            }
+            let mut cause = self.foreign_cause();
+            while let Some(error) = cause {
+                write!(f, ": {error}")?;
+                cause = error.source();
+            }
+        }
+        Ok(())
     }
 }
 
@@ -229,6 +245,18 @@ mod tests {
         fn from(error: Foreign) -> Self {
             Error::foreign(ErrorKind::DeviceUnavailable, error)
         }
+    }
+
+    #[test]
+    fn alternate_display_is_one_line_for_users() {
+        let error = Error::from(Foreign)
+            .with_note("opening the device")
+            .context("starting the search");
+        assert_eq!(format!("{error}"), "could not open the GPU device");
+        assert_eq!(
+            format!("{error:#}"),
+            "could not open the GPU device: starting the search: opening the device: foreign failure"
+        );
     }
 
     fn lines(error: &Error) -> Vec<u32> {

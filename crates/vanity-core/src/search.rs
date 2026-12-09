@@ -11,7 +11,8 @@
 //!
 //! Keys from one base are close to each other: any two differ by less than 2^85, so someone who
 //! learns one of them could find the other with about 2^43 steps of work. Hand out at most one
-//! key per base, and call [`Search::reseed`] before looking for the next one.
+//! key per base, and start over with `Search::reseed` (or [`Search::restart`] with a fresh
+//! random base) before looking for the next one.
 //!
 //! On the way, the GPU checks every key's npub against the [`Patterns`]. It only reports where
 //! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
@@ -19,13 +20,15 @@
 //! key out as a [`Found`].
 
 use core::fmt;
-use core::time::Duration;
-use std::sync::mpsc::RecvTimeoutError;
 
+#[cfg(feature = "os-rng")]
+use k256::NonZeroScalar;
+#[cfg(feature = "os-rng")]
+use k256::elliptic_curve::Generate;
+use k256::elliptic_curve::PrimeField;
 use k256::elliptic_curve::group::Curve as _;
 use k256::elliptic_curve::sec1::ToSec1Point;
-use k256::elliptic_curve::{Generate, PrimeField};
-use k256::{AffinePoint, NonZeroScalar, ProjectivePoint, Scalar};
+use k256::{AffinePoint, ProjectivePoint, Scalar};
 use wgpu::util::DeviceExt;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -116,11 +119,12 @@ pub struct Search {
 
 impl Search {
     /// A search for `patterns` over `threads` lanes, from a base key drawn from the operating
-    /// system's secure random number generator.
+    /// system's secure random number generator. Needs the `os-rng` feature.
     ///
     /// # Panics
     ///
     /// If the operating system cannot provide random numbers, and as [`Search::new`].
+    #[cfg(feature = "os-rng")]
     pub async fn random(gpu: &Gpu, patterns: Patterns, threads: u32) -> Result<Self> {
         let base = NonZeroScalar::generate();
         Self::new(gpu, patterns, *base.as_ref(), threads).await
@@ -246,10 +250,12 @@ impl Search {
 
     /// Starts over from a fresh random base key, keeping the patterns and the pipeline. See the
     /// [module docs](self) for why every key handed out should come from its own base.
+    /// Needs the `os-rng` feature.
     ///
     /// # Panics
     ///
     /// If the operating system cannot provide random numbers.
+    #[cfg(feature = "os-rng")]
     pub fn reseed(&mut self) {
         self.restart(*NonZeroScalar::generate().as_ref());
     }
@@ -407,32 +413,26 @@ async fn read_buffer(
 /// Waits for the work already submitted, then reads the mappable buffer `staging` as u32
 /// words and unmaps it again.
 async fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<Vec<u32>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = oneshot::channel();
     staging
         .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            // The receiver only goes away if this function has already returned an error.
-            let _ = sender.send(result);
-        });
-    // Natively, poll blocks until the GPU is done. wgpu runs the callback in whichever thread's
-    // poll sees the mapping finish, though, so when several threads share the device this one
-    // can return while another is about to run our callback: keep waiting until it arrives.
-    // TODO(web): poll does not block in the browser; this needs to await the callback there.
-    let result = loop {
-        if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
-            return Err(Error::foreign(ErrorKind::Readback, error));
-        }
-        match receiver.recv_timeout(Duration::from_millis(1)) {
-            Ok(result) => break result,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(Error::new(ErrorKind::Readback)
-                    .with_note("wgpu dropped the map callback without calling it"));
-            }
-        }
-    };
-    if let Err(error) = result {
+        .map_async(wgpu::MapMode::Read, move |result| sender.send(result));
+    // Natively, poll blocks until the GPU is done, and the callback runs in this thread's poll or,
+    // when threads share the device, in another thread's; either way it wakes the receiver.
+    // In the browser there is nothing to poll: the browser runs the callback when it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
         return Err(Error::foreign(ErrorKind::Readback, error));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = device;
+    match receiver.await {
+        Some(Ok(())) => {}
+        Some(Err(error)) => return Err(Error::foreign(ErrorKind::Readback, error)),
+        None => {
+            return Err(Error::new(ErrorKind::Readback)
+                .with_note("wgpu dropped the map callback without calling it"));
+        }
     }
     let words = {
         let view = match staging.slice(..).get_mapped_range() {
@@ -493,6 +493,67 @@ fn point_words(point: &AffinePoint) -> Option<PointWords> {
         words[8 + j] = u32::from_be_bytes(y[bytes].try_into().unwrap());
     }
     Some(words)
+}
+
+/// A one-shot channel whose receiving end is a future, to await wgpu's callbacks on any
+/// platform.
+mod oneshot {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll, Waker};
+    use std::sync::{Arc, Mutex};
+
+    struct Slot<T> {
+        value: Option<T>,
+        waker: Option<Waker>,
+        sender_gone: bool,
+    }
+
+    pub struct Sender<T>(Arc<Mutex<Slot<T>>>);
+    pub struct Receiver<T>(Arc<Mutex<Slot<T>>>);
+
+    pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+        let slot = Arc::new(Mutex::new(Slot {
+            value: None,
+            waker: None,
+            sender_gone: false,
+        }));
+        (Sender(slot.clone()), Receiver(slot))
+    }
+
+    impl<T> Sender<T> {
+        pub fn send(self, value: T) {
+            self.0.lock().unwrap().value = Some(value);
+            // Dropping self marks the sender gone and wakes the receiver.
+        }
+    }
+
+    impl<T> Drop for Sender<T> {
+        fn drop(&mut self) {
+            let mut slot = self.0.lock().unwrap();
+            slot.sender_gone = true;
+            if let Some(waker) = slot.waker.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    /// Resolves to the value, or to `None` if the sender was dropped without sending.
+    impl<T> Future for Receiver<T> {
+        type Output = Option<T>;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+            let mut slot = self.0.lock().unwrap();
+            if let Some(value) = slot.value.take() {
+                Poll::Ready(Some(value))
+            } else if slot.sender_gone {
+                Poll::Ready(None)
+            } else {
+                slot.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
 }
 
 fn to_bytes(words: &[u32]) -> Vec<u8> {

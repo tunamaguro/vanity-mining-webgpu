@@ -6,8 +6,6 @@
 //! - `WGPU_ADAPTER_NAME=<part of the name>`, e.g. `llvmpipe` for the CPU implementation
 //! - `WGPU_POWER_PREF=low` to prefer an integrated GPU (the default here is `high`)
 
-use std::sync::OnceLock;
-
 use crate::error::{Error, ErrorKind, Result, ResultExt};
 
 /// An adapter with the device and queue opened on it.
@@ -36,8 +34,12 @@ impl From<wgpu::RequestDeviceError> for Error {
 /// It is created once and never dropped. On WSL2 this matters: when the Vulkan instance is
 /// destroyed, Mesa's Dozen driver unloads Windows' `libd3d12core.so`, which leaves a pthread key
 /// destructor behind, so every thread that used the GPU would crash when it exits.
+///
+/// Not in the browser, where wgpu's objects cannot be shared between threads and so cannot live
+/// in a static; [`Gpu::new`] makes its own instance there.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn instance() -> &'static wgpu::Instance {
-    static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
     INSTANCE.get_or_init(|| {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
     })
@@ -45,9 +47,15 @@ pub fn instance() -> &'static wgpu::Instance {
 
 impl Gpu {
     pub async fn new() -> Result<Self> {
-        let adapter = pick_adapter(instance())
-            .await
-            .context("picking an adapter")?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let instance = instance();
+        // WebGPU only: WebGL has no compute shaders.
+        #[cfg(target_arch = "wasm32")]
+        let instance = &wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pick_adapter(instance).await.context("picking an adapter")?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("vanity-core"),
@@ -63,6 +71,7 @@ impl Gpu {
 }
 
 async fn pick_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter> {
+    #[cfg(not(target_arch = "wasm32"))]
     if let Ok(name) = std::env::var("WGPU_ADAPTER_NAME") {
         let needle = name.to_lowercase();
         return instance
