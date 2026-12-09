@@ -226,44 +226,68 @@ pub fn fe_inv() -> String {
     let _ = writeln!(w, "    var d = Fe();");
     let _ = writeln!(w, "    var e = Fe(1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);");
     let _ = writeln!(w, "    var zeta = -1i;");
+    // One divstep on (fl, gl) with the matrix (u, v; q, r), in variables with these names.
+    let divstep =
+        |w: &mut String, indent: &str, [fl, gl, u, v, q, r]: [&str; 6], comments: bool| {
+            for line in [
+            "// -1 if zeta < 0, and -1 if g is odd.".to_string(),
+            "let c1 = zeta >> 31u;".to_string(),
+            format!("let c2 = -({gl} & 1i);"),
+            "// If zeta < 0, (f, u, v) negated.".to_string(),
+            format!("let x = ({fl} ^ c1) - c1;"),
+            format!("let y = ({u} ^ c1) - c1;"),
+            format!("let z = ({v} ^ c1) - c1;"),
+            "// If g is odd, add them to (g, q, r).".to_string(),
+            format!("{gl} += x & c2;"),
+            format!("{q} += y & c2;"),
+            format!("{r} += z & c2;"),
+            "// If both, zeta becomes -zeta - 2 (else zeta - 1), and the new (g, q, r) goes into"
+                .to_string(),
+            "// (f, u, v), which swaps them with the old ones, negated.".to_string(),
+            "let c3 = c1 & c2;".to_string(),
+            "zeta = (zeta ^ c3) - 1i;".to_string(),
+            format!("{fl} += {gl} & c3;"),
+            format!("{u} += {q} & c3;"),
+            format!("{v} += {r} & c3;"),
+            format!("{gl} >>= 1u;"),
+            format!("{u} <<= 1u;"),
+            format!("{v} <<= 1u;"),
+        ] {
+            if comments || !line.starts_with("//") {
+                let _ = writeln!(w, "{indent}{line}");
+            }
+        }
+        };
+    let _ = writeln!(
+        w,
+        "    // The divsteps of the first batch, on the low limbs. Each batch below applies its"
+    );
+    let _ = writeln!(
+        w,
+        "    // matrix (u, v; q, r) and works out the next batch's (u2, v2; q2, r2) on the way:"
+    );
+    let _ = writeln!(
+        w,
+        "    // those divsteps only need the new low limbs of f and g, and form a long chain of"
+    );
+    let _ = writeln!(
+        w,
+        "    // dependent instructions, which the rest of the update can run alongside. (After"
+    );
+    let _ = writeln!(w, "    // the last batch, the next matrix goes unused.)");
+    let _ = writeln!(w, "    var u = 1i;");
+    let _ = writeln!(w, "    var v = 0i;");
+    let _ = writeln!(w, "    var q = 0i;");
+    let _ = writeln!(w, "    var r = 1i;");
+    let _ = writeln!(w, "    var fl = i32(f[0] & 0xffffu);");
+    let _ = writeln!(w, "    var gl = i32(g[0] & 0xffffu);");
+    let _ = writeln!(w, "    for (var step = 0u; step < {STEPS}u; step++) {{");
+    divstep(&mut w, "        ", ["fl", "gl", "u", "v", "q", "r"], true);
+    let _ = writeln!(w, "    }}");
     let _ = writeln!(
         w,
         "    for (var batch = 0u; batch < {BATCHES}u; batch++) {{"
     );
-    let _ = writeln!(w, "        // The divsteps, on the low limbs.");
-    let _ = writeln!(w, "        var u = 1i;");
-    let _ = writeln!(w, "        var v = 0i;");
-    let _ = writeln!(w, "        var q = 0i;");
-    let _ = writeln!(w, "        var r = 1i;");
-    let _ = writeln!(w, "        var fl = i32(f[0] & 0xffffu);");
-    let _ = writeln!(w, "        var gl = i32(g[0] & 0xffffu);");
-    let _ = writeln!(w, "        for (var step = 0u; step < {STEPS}u; step++) {{");
-    for line in [
-        "// -1 if zeta < 0, and -1 if g is odd.",
-        "let c1 = zeta >> 31u;",
-        "let c2 = -(gl & 1i);",
-        "// If zeta < 0, (f, u, v) negated.",
-        "let x = (fl ^ c1) - c1;",
-        "let y = (u ^ c1) - c1;",
-        "let z = (v ^ c1) - c1;",
-        "// If g is odd, add them to (g, q, r).",
-        "gl += x & c2;",
-        "q += y & c2;",
-        "r += z & c2;",
-        "// If both, zeta becomes -zeta - 2 (else zeta - 1), and the new (g, q, r) goes into",
-        "// (f, u, v), which swaps them with the old ones, negated.",
-        "let c3 = c1 & c2;",
-        "zeta = (zeta ^ c3) - 1i;",
-        "fl += gl & c3;",
-        "u += q & c3;",
-        "v += r & c3;",
-        "gl >>= 1u;",
-        "u <<= 1u;",
-        "v <<= 1u;",
-    ] {
-        let _ = writeln!(w, "            {line}");
-    }
-    let _ = writeln!(w, "        }}");
     // Limb k of a packed signed value.
     let limb = |name: &str, k: usize| -> String {
         let word = k / 2;
@@ -278,50 +302,98 @@ pub fn fe_inv() -> String {
     // Each limb is unpacked where it is used, and each new word packed as soon as both its limbs
     // are there, so that only a few limbs are alive at a time (on the UHD 770, unpacking all
     // 80 first was a third slower).
-    let update =
-        |w: &mut String, (x, y): (&str, &str), carries: [&str; 2], rows: [[&str; 2]; 2]| {
-            for (i, &p_i) in pl.iter().enumerate().skip(1) {
-                let _ = writeln!(w, "        let {x}{i} = {};", limb(x, i));
-                let _ = writeln!(w, "        let {y}{i} = {};", limb(y, i));
-                for (c, [a, b]) in carries.iter().zip(rows) {
-                    let extra = match *c {
-                        "cd" => format!(" + {p_i}i * md"),
-                        "ce" => format!(" + {p_i}i * me"),
-                        _ => String::new(),
-                    };
-                    let _ = writeln!(w, "        {c} += {a} * {x}{i} + {b} * {y}{i}{extra};");
-                }
-                for (c, name) in carries.iter().zip([x, y]) {
-                    let _ = writeln!(w, "        let n{name}{} = {c} & {MASK}i;", i - 1);
-                    let _ = writeln!(w, "        {c} >>= {BITS}u;");
-                }
-                if i.is_multiple_of(2) {
-                    for name in [x, y] {
-                        let k = i / 2 - 1;
-                        let _ = writeln!(
-                            w,
-                            "        let w{name}{k} = u32(n{name}{}) | (u32(n{name}{}) << 16u);",
-                            2 * k,
-                            2 * k + 1
-                        );
-                    }
-                }
+    let update = |w: &mut String,
+                  (x, y): (&str, &str),
+                  carries: [&str; 2],
+                  rows: [[&str; 2]; 2],
+                  limbs: std::ops::Range<usize>| {
+        for (i, &p_i) in pl.iter().enumerate().take(limbs.end).skip(limbs.start) {
+            let _ = writeln!(w, "        let {x}{i} = {};", limb(x, i));
+            let _ = writeln!(w, "        let {y}{i} = {};", limb(y, i));
+            for (c, [a, b]) in carries.iter().zip(rows) {
+                let extra = match *c {
+                    "cd" => format!(" + {p_i}i * md"),
+                    "ce" => format!(" + {p_i}i * me"),
+                    _ => String::new(),
+                };
+                let _ = writeln!(w, "        {c} += {a} * {x}{i} + {b} * {y}{i}{extra};");
             }
             for (c, name) in carries.iter().zip([x, y]) {
-                let words: Vec<String> = (0..n / 2 - 1).map(|k| format!("w{name}{k}")).collect();
-                let _ = writeln!(
-                    w,
-                    "        {name} = Fe({}, u32(n{name}{}) | (bitcast<u32>({c}) << 16u));",
-                    words.join(", "),
-                    n - 2
-                );
+                let _ = writeln!(w, "        let n{name}{} = {c} & {MASK}i;", i - 1);
+                let _ = writeln!(w, "        {c} >>= {BITS}u;");
             }
-        };
+            if i.is_multiple_of(2) {
+                for name in [x, y] {
+                    let k = i / 2 - 1;
+                    let _ = writeln!(
+                        w,
+                        "        let w{name}{k} = u32(n{name}{}) | (u32(n{name}{}) << 16u);",
+                        2 * k,
+                        2 * k + 1
+                    );
+                }
+            }
+        }
+        if limbs.end < n {
+            return;
+        }
+        for (c, name) in carries.iter().zip([x, y]) {
+            let words: Vec<String> = (0..n / 2 - 1).map(|k| format!("w{name}{k}")).collect();
+            let _ = writeln!(
+                w,
+                "        {name} = Fe({}, u32(n{name}{}) | (bitcast<u32>({c}) << 16u));",
+                words.join(", "),
+                n - 2
+            );
+        }
+    };
     let _ = writeln!(
         w,
-        "        // d, e = (u d + v e + md p, q d + r e + me p) / 2^{STEPS}: md and me start with\n\
-         //   the matrix entries for the operands that are negative, which keeps d and e above\n\
-         //   -2p, and are then set mod 2^{STEPS} to clear the low limb ({p_inv} = p^-1 mod 2^{STEPS})."
+        "        // f, g = (u f + v g, q f + r g) / 2^{STEPS}, exact by the divsteps. First the low"
+    );
+    let _ = writeln!(
+        w,
+        "        // limbs, which the next batch's divsteps start from."
+    );
+    let _ = writeln!(w, "        let f0 = {};", limb("f", 0));
+    let _ = writeln!(w, "        let g0 = {};", limb("g", 0));
+    let _ = writeln!(w, "        var cf = (u * f0 + v * g0) >> {BITS}u;");
+    let _ = writeln!(w, "        var cg = (q * f0 + r * g0) >> {BITS}u;");
+    update(
+        &mut w,
+        ("f", "g"),
+        ["cf", "cg"],
+        [["u", "v"], ["q", "r"]],
+        1..2,
+    );
+    let _ = writeln!(w, "        // The next batch's divsteps.");
+    let _ = writeln!(w, "        var u2 = 1i;");
+    let _ = writeln!(w, "        var v2 = 0i;");
+    let _ = writeln!(w, "        var q2 = 0i;");
+    let _ = writeln!(w, "        var r2 = 1i;");
+    let _ = writeln!(w, "        fl = nf0;");
+    let _ = writeln!(w, "        gl = ng0;");
+    for _ in 0..STEPS {
+        let _ = writeln!(w, "        {{");
+        divstep(
+            &mut w,
+            "            ",
+            ["fl", "gl", "u2", "v2", "q2", "r2"],
+            false,
+        );
+        let _ = writeln!(w, "        }}");
+    }
+    let _ = writeln!(
+        w,
+        "        // d, e = (u d + v e + md p, q d + r e + me p) / 2^{STEPS}: md and me start with"
+    );
+    let _ = writeln!(
+        w,
+        "        // the matrix entries for the operands that are negative, which keeps d and e above"
+    );
+    let _ = writeln!(
+        w,
+        "        // -2p, and are then set mod 2^{STEPS} to clear the low limb ({p_inv} = p^-1 mod 2^{STEPS})."
     );
     let _ = writeln!(w, "        let sd = bitcast<i32>(d[{}]) >> 31u;", n / 2 - 1);
     let _ = writeln!(w, "        let se = bitcast<i32>(e[{}]) >> 31u;", n / 2 - 1);
@@ -335,16 +407,25 @@ pub fn fe_inv() -> String {
     let _ = writeln!(w, "        me -= ({p_inv}i * ce + me) & {MASK}i;");
     let _ = writeln!(w, "        cd = (cd + {}i * md) >> {BITS}u;", pl[0]);
     let _ = writeln!(w, "        ce = (ce + {}i * me) >> {BITS}u;", pl[0]);
-    update(&mut w, ("d", "e"), ["cd", "ce"], [["u", "v"], ["q", "r"]]);
-    let _ = writeln!(
-        w,
-        "        // f, g = (u f + v g, q f + r g) / 2^{STEPS}, exact by the divsteps."
+    update(
+        &mut w,
+        ("d", "e"),
+        ["cd", "ce"],
+        [["u", "v"], ["q", "r"]],
+        1..n,
     );
-    let _ = writeln!(w, "        let f0 = {};", limb("f", 0));
-    let _ = writeln!(w, "        let g0 = {};", limb("g", 0));
-    let _ = writeln!(w, "        var cf = (u * f0 + v * g0) >> {BITS}u;");
-    let _ = writeln!(w, "        var cg = (q * f0 + r * g0) >> {BITS}u;");
-    update(&mut w, ("f", "g"), ["cf", "cg"], [["u", "v"], ["q", "r"]]);
+    let _ = writeln!(w, "        // The rest of f and g.");
+    update(
+        &mut w,
+        ("f", "g"),
+        ["cf", "cg"],
+        [["u", "v"], ["q", "r"]],
+        2..n,
+    );
+    let _ = writeln!(w, "        u = u2;");
+    let _ = writeln!(w, "        v = v2;");
+    let _ = writeln!(w, "        q = q2;");
+    let _ = writeln!(w, "        r = r2;");
     let _ = writeln!(w, "    }}");
     let _ = writeln!(
         w,
