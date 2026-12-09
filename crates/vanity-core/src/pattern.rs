@@ -19,6 +19,10 @@ pub const NPUB_CHARS: usize = 58;
 /// u32 words per condition in the layout of `Condition` in `shaders/pattern.wgsl`.
 pub const CONDITION_WORDS: usize = 3 + NPUB_CHARS;
 
+/// The one character position after `npub1` that is not free: the 52nd holds x's lowest bit
+/// followed by four zero bits, so it is always `q` (0) or `s` (16).
+const LAST_DATA_CHAR: usize = 51;
+
 /// Where in the characters a condition's text has to appear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -104,6 +108,22 @@ impl Condition {
                 text.len()
             )));
         }
+        // Where the text would sit over the 52nd character, if prefix or suffix puts it there.
+        let over_last_data_char = match kind {
+            Kind::Prefix => Some(LAST_DATA_CHAR),
+            Kind::Suffix => LAST_DATA_CHAR.checked_sub(NPUB_CHARS - text.len()),
+            Kind::Contains => None,
+        };
+        if let Some(i) = over_last_data_char
+            && let Some(c) = text.as_bytes().get(i)
+            && !matches!(c, b'q' | b's')
+        {
+            return Err(invalid(format!(
+                "{kind}:{text} can never match: it puts {:?} at the 52nd character after npub1, \
+                 which is always q or s",
+                *c as char
+            )));
+        }
         Ok(Self { kind, text })
     }
 
@@ -114,6 +134,17 @@ impl Condition {
     /// The text in lower case, without `npub1`.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Roughly the chance that a random key satisfies the condition, counting every character
+    /// as one of 32 equally likely ones.
+    pub fn probability(&self) -> f64 {
+        let len = self.text.len();
+        let at_one_place = 32f64.powi(-(len as i32));
+        match self.kind {
+            Kind::Prefix | Kind::Suffix => at_one_place,
+            Kind::Contains => (at_one_place * (NPUB_CHARS - len + 1) as f64).min(1.0),
+        }
     }
 
     /// Whether the condition holds for `chars`, the characters after `npub1`.
@@ -151,6 +182,12 @@ impl Group {
     /// Whether every condition holds for `chars`, the characters after `npub1`.
     pub fn matches(&self, chars: &str) -> bool {
         self.0.iter().all(|condition| condition.matches(chars))
+    }
+
+    /// Roughly the chance that a random key satisfies every condition, taking them to be
+    /// independent.
+    pub fn probability(&self) -> f64 {
+        self.0.iter().map(Condition::probability).product()
     }
 }
 
@@ -199,6 +236,16 @@ impl Patterns {
 
     pub fn groups(&self) -> &[Group] {
         &self.0
+    }
+
+    /// Roughly the chance that a random key matches at least one group, taking the groups to
+    /// be independent. On average a match turns up every `1 / probability` keys.
+    pub fn probability(&self) -> f64 {
+        1.0 - self
+            .0
+            .iter()
+            .map(|group| 1.0 - group.probability())
+            .product::<f64>()
     }
 
     /// The index of the first group that holds for `npub` (a whole `npub1...` string).
@@ -287,6 +334,28 @@ mod tests {
         rejects("start:abc", "unknown kind");
         rejects("zap", "kind:text");
         rejects("prefix:zap,", "kind:text");
+        rejects(&format!("prefix:{}p", "q".repeat(51)), "never match");
+        rejects(&format!("suffix:p{}", "q".repeat(6)), "never match");
+    }
+
+    #[test]
+    fn the_52nd_character_may_be_q_or_s() {
+        group(&format!("prefix:{}s", "q".repeat(51)));
+        group(&format!("suffix:q{}", "p".repeat(6)));
+        // Shorter suffixes stay inside the checksum, which can be anything.
+        group(&format!("suffix:{}", "p".repeat(6)));
+        group(&format!("contains:{}", "p".repeat(10)));
+    }
+
+    #[test]
+    fn probabilities() {
+        let p = |s: &str| Patterns::new(vec![group(s)]).unwrap().probability();
+        assert_eq!(p("prefix:zap"), 1.0 / 32768.0);
+        assert_eq!(p("prefix:zap,suffix:q"), 1.0 / 32768.0 / 32.0);
+        assert_eq!(p("contains:q"), 1.0);
+        assert_eq!(p("contains:qq"), 57.0 / 1024.0);
+        let either = Patterns::new(vec![group("prefix:q"), group("prefix:p")]).unwrap();
+        assert!((either.probability() - (1.0 - (31.0f64 / 32.0).powi(2))).abs() < 1e-12);
     }
 
     #[test]

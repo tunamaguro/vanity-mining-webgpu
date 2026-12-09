@@ -113,6 +113,26 @@ fn too_many_hits() {
     }
 }
 
+/// restart puts every lane at the start of the new base, and reseed picks a new random base.
+#[test]
+fn restart() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let [first, second] = bases();
+    let mut search = new_search(gpu, &patterns(&["prefix:q"]), &first);
+    advance(&mut search, 3);
+    search.restart(scalar(&second));
+    assert_eq!(search.position(), 0);
+    check_lanes(&search, &second);
+    advance(&mut search, 2);
+    check_lanes(&search, &second);
+
+    let before = search.secret_key(0, 0);
+    search.reseed();
+    assert_ne!(search.secret_key(0, 0), before, "reseed kept the base");
+}
+
 #[test]
 fn random_base() {
     let Some(gpu) = common::gpu() else {

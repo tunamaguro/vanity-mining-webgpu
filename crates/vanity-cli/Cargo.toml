@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 vanity-core.workspace = true
+lexopt.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 env_logger.workspace = true

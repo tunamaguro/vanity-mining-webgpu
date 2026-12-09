@@ -4,8 +4,23 @@ WebGPU (wgpu + WGSL) で、指定したパターンに一致する Nostr の鍵�
 
 ## 構成
 
-- `crates/vanity-core`: CLI と Web で共有するコア (wgpu、WGSL、エラー型)
-- `crates/vanity-cli`: コマンドライン版 `nostr-vanity`。今は wgpu から見える GPU を表示するだけです
+- `crates/vanity-core`: CLI と Web で共有するコア (wgpu、WGSL、パターン、エラー型)
+- `crates/vanity-cli`: コマンドライン版 `nostr-vanity`
+
+## 使い方
+
+```sh
+cargo run --release -p vanity-cli -- --prefix zap
+cargo run --release -p vanity-cli -- --pattern prefix:zap,suffix:xyz --pattern contains:sats -n 3
+cargo run --release -p vanity-cli -- --suffix 7 --format hex
+```
+
+- パターンは npub の `npub1` より後ろの 58 文字に当てます。`--pattern` の中はカンマ区切りの AND で、`--pattern` を複数並べると OR になります。`--prefix` / `--suffix` / `--contains` は条件 1 つだけの `--pattern` の省略形です
+- 使える文字は bech32 の `qpzry9x8gf2tvdw0s3jn54khce6mua7l` だけです (`1`・`b`・`i`・`o` は npub に現れません)。大文字は小文字として扱います
+- 見つかった鍵は stdout に出ます (`--format npub` なら npub/nsec、`--format hex` なら公開鍵/秘密鍵の hex)。進捗などは stderr です
+- `-n` で複数の鍵を探すと、鍵ごとに新しい乱数から探し直します。同じ出発点から見つかった鍵どうしは差が 2^85 未満で、片方が漏れるともう片方も現実的な計算量で求まってしまうためです
+- 速度の目安 (WSL2 + Dozen): RTX 4080 で約 600 万鍵/秒、Intel の内蔵 GPU で約 24 万鍵/秒。まだ高速化 (バッチ逆元など) をしていない素朴な実装です
+- WSL2 ではドライバの設定が devshell に入っているので、`nix develop` の中で実行してください
 
 ## 開発環境
 

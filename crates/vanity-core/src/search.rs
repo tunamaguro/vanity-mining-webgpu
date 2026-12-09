@@ -9,12 +9,18 @@
 //! the GPU, and every [`Search::advance`] moves all lanes on by the same number of keys, so a
 //! lane's key is always [`Search::secret_key`]`(lane, position)`.
 //!
+//! Keys from one base are close to each other: any two differ by less than 2^85, so someone who
+//! learns one of them could find the other with about 2^43 steps of work. Hand out at most one
+//! key per base, and call [`Search::reseed`] before looking for the next one.
+//!
 //! On the way, the GPU checks every key's npub against the [`Patterns`]. It only reports where
 //! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
 //! computes the public key again with k256 and checks the patterns itself before handing the
 //! key out as a [`Found`].
 
 use core::fmt;
+use core::time::Duration;
+use std::sync::mpsc::RecvTimeoutError;
 
 use k256::elliptic_curve::group::Curve as _;
 use k256::elliptic_curve::sec1::ToSec1Point;
@@ -136,7 +142,9 @@ impl Search {
         let points = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("points"),
             contents: &to_bytes(start_points(&base, threads).as_flattened()),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
@@ -234,6 +242,29 @@ impl Search {
     /// The secret key of lane `thread` after `step` keys: k + thread·2^64 + step (mod n).
     pub fn secret_key(&self, thread: u32, step: u64) -> Scalar {
         self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step))
+    }
+
+    /// Starts over from a fresh random base key, keeping the patterns and the pipeline. See the
+    /// [module docs](self) for why every key handed out should come from its own base.
+    ///
+    /// # Panics
+    ///
+    /// If the operating system cannot provide random numbers.
+    pub fn reseed(&mut self) {
+        self.restart(*NonZeroScalar::generate().as_ref());
+    }
+
+    /// Starts over from the base key `base`, keeping the patterns and the pipeline.
+    ///
+    /// # Panics
+    ///
+    /// As [`Search::new`], if a lane would start at key 0.
+    pub fn restart(&mut self, base: Scalar) {
+        let starts = start_points(&base, self.threads);
+        self.queue
+            .write_buffer(&self.points, 0, &to_bytes(starts.as_flattened()));
+        self.base = base;
+        self.position = 0;
     }
 
     /// Moves every lane on by `steps` keys, waits for the GPU, and returns the keys on the way
@@ -383,18 +414,25 @@ async fn map_read(device: &wgpu::Device, staging: &wgpu::Buffer) -> Result<Vec<u
             // The receiver only goes away if this function has already returned an error.
             let _ = sender.send(result);
         });
-    // Natively this blocks until the GPU is done and the callback above has run.
+    // Natively, poll blocks until the GPU is done. wgpu runs the callback in whichever thread's
+    // poll sees the mapping finish, though, so when several threads share the device this one
+    // can return while another is about to run our callback: keep waiting until it arrives.
     // TODO(web): poll does not block in the browser; this needs to await the callback there.
-    if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
-        return Err(Error::foreign(ErrorKind::Readback, error));
-    }
-    match receiver.try_recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(Error::foreign(ErrorKind::Readback, error)),
-        Err(_) => {
-            return Err(Error::new(ErrorKind::Readback)
-                .with_note("the buffer was still not mapped after waiting for the GPU"));
+    let result = loop {
+        if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
+            return Err(Error::foreign(ErrorKind::Readback, error));
         }
+        match receiver.recv_timeout(Duration::from_millis(1)) {
+            Ok(result) => break result,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::new(ErrorKind::Readback)
+                    .with_note("wgpu dropped the map callback without calling it"));
+            }
+        }
+    };
+    if let Err(error) = result {
+        return Err(Error::foreign(ErrorKind::Readback, error));
     }
     let words = {
         let view = match staging.slice(..).get_mapped_range() {
