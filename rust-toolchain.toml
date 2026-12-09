@@ -1,3 +1,5 @@
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]
+# The web front end (crates/vanity-web) is built for the browser.
+targets = ["wasm32-unknown-unknown"]
