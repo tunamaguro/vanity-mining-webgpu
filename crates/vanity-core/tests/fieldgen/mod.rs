@@ -15,6 +15,8 @@ use std::fmt::Write as _;
 
 use num_bigint::BigUint;
 
+pub mod inv;
+
 /// Limbs per field element, and bits per limb: 20 · 13 = 260 ≥ 256.
 pub const N: usize = 20;
 pub const BITS: u32 = 13;
@@ -471,7 +473,7 @@ fn spread(b: &mut Body, s: &[V]) -> Vec<V> {
     r
 }
 
-fn p() -> BigUint {
+pub fn p() -> BigUint {
     BigUint::parse_bytes(
         b"fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f",
         16,
@@ -808,6 +810,7 @@ pub fn generate() -> String {
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
         fe_top_word(&bounds),
+        inv::fe_inv(),
     ];
     for part in parts {
         out.push_str(&part);

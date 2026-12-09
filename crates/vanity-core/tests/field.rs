@@ -50,6 +50,26 @@ fn fe_inv() {
     check_field("fe_inv", |x, _, p| x.modpow(&(p - 2u8), p));
 }
 
+/// The safegcd steps of the generated fe_inv, run on the CPU with every bound the WGSL relies
+/// on asserted (tests/fieldgen/inv.rs), give x^(p - 2).
+#[test]
+fn inv_steps() {
+    let p = big(&P);
+    let mut xs: Vec<BigUint> = field_edges().iter().map(|x| big(x)).collect();
+    let mut rng = SplitMix64(0x1a5e);
+    xs.extend((0..300).map(|_| big(&rng.u256()) % &p));
+    for x in xs {
+        let expected = x.modpow(&(&p - 2u8), &p);
+        assert_eq!(fieldgen::inv::reference(&x), expected, "x = {x:x}");
+    }
+}
+
+/// fe_inv on loose limbs.
+#[test]
+fn limbs_inv() {
+    check_limbs("inv", |x, _, p| x.modpow(&(p - 2u8), p));
+}
+
 #[test]
 fn limbs_to_u256() {
     check_limbs("to_u256", |x, _, p| x % p);
