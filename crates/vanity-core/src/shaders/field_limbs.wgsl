@@ -967,6 +967,12 @@ fn fe_top_word(a: Fe) -> u32 {
     return ((a[8] >> 16u) >> 3u) + ((a[9] & 0xffffu) << 10u) + ((a[9] >> 16u) << 23u);
 }
 
+// fe_top_word(fe_sub(Fe(), fe_add(a, b))), but from the top three limbs of a and b alone:
+// the same estimate, for the limbs of a multiple of p minus a minus b.
+fn fe_neg_sum_top_word(a: Fe, b: Fe) -> u32 {
+    return ((24573u - (a[8] >> 16u) - (b[8] >> 16u)) >> 3u) + ((24573u - (a[9] & 0xffffu) - (b[9] & 0xffffu)) << 10u) + ((16893u - (a[9] >> 16u) - (b[9] >> 16u)) << 23u);
+}
+
 // The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the
 // constant-time form of libsecp256k1's modinv32: 46 batches of 13 divsteps (598 >= 590,
 // enough for any input below 2^256). A batch works out its divsteps on the low limbs of

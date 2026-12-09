@@ -7,7 +7,8 @@
 //! ```
 //!
 //! The base key is fixed, so every run walks the same keys. Each measurement first scales the
-//! keys per lane until one dispatch takes about `--dispatch-ms` (like the CLI does), then counts
+//! keys per lane until one dispatch takes about `--dispatch-ms` (like the CLI does), runs
+//! `--warmup` seconds untimed (an idle GPU takes a while to reach its full clock), then counts
 //! keys over `--seconds` of wall-clock time, including the readback after every dispatch. The
 //! median of `--repeat` measurements is printed.
 //!
@@ -30,6 +31,7 @@ struct Options {
     patterns: Vec<String>,
     seconds: f64,
     repeat: usize,
+    warmup: f64,
     dispatch: Duration,
     max_round: Duration,
 }
@@ -105,8 +107,9 @@ fn measure(
     .expect("search");
 
     // Drivers may finish compiling the pipeline on its first uses (the Intel iGPU takes a few
-    // dispatches to reach full speed), so the first dispatches are not timed. The second one bounds the dispatch time: a single round must stay well clear of the
-    // operating system's GPU timeout.
+    // dispatches to reach full speed), so the first dispatches are not timed. The fourth one
+    // bounds the dispatch time: a single round must stay well clear of the operating system's
+    // GPU timeout.
     advance(&mut search, 1);
     let ready = created.elapsed();
     for _ in 0..2 {
@@ -132,6 +135,12 @@ fn measure(
             break;
         }
         steps = next;
+    }
+
+    // A GPU that was idle takes a few seconds under load to reach its full clock.
+    let started = Instant::now();
+    while started.elapsed().as_secs_f64() < options.warmup {
+        advance(&mut search, steps);
     }
 
     let mut rates = Vec::new();
@@ -187,6 +196,7 @@ fn parse() -> Options {
         patterns: Vec::new(),
         seconds: 5.0,
         repeat: 3,
+        warmup: 3.0,
         dispatch: Duration::from_millis(250),
         max_round: Duration::from_millis(500),
     };
@@ -200,6 +210,7 @@ fn parse() -> Options {
             "--pattern" => options.patterns.push(value()),
             "--seconds" => options.seconds = value().parse().expect("a number"),
             "--repeat" => options.repeat = value().parse().expect("a number"),
+            "--warmup" => options.warmup = value().parse().expect("a number"),
             "--max-round-ms" => {
                 options.max_round = Duration::from_millis(value().parse().expect("a number"));
             }

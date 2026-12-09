@@ -79,9 +79,17 @@ struct Hits {
 // table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs.
 @group(0) @binding(4) var<storage, read> table: array<FePoint>;
 
-// Checks the keys at x, BETA * x and BETA^2 * x.
+// Checks the keys at x, BETA * x and BETA^2 * x = -x - BETA * x.
 fn check(x: Fe, lane: u32, step: u32) {
     let x1 = fe_mul(x, fe_from_u256(BETA));
+    // Making an x canonical takes a full carry, and most keys are ruled out from the top words
+    // before that; the third x is not even worked out then. (`|` does not short-circuit, so
+    // this is straight-line code.)
+    let may = may_match(fe_top_word(x)) | may_match(fe_top_word(x1))
+        | may_match(fe_neg_sum_top_word(x, x1));
+    if !may {
+        return;
+    }
     let x2 = fe_sub(Fe(), fe_add(x, x1));
     for (var power = 0u; power < 3u; power++) {
         var xp = x;
@@ -89,10 +97,6 @@ fn check(x: Fe, lane: u32, step: u32) {
             xp = x1;
         } else if power == 2u {
             xp = x2;
-        }
-        // Making xp canonical takes a full carry; most keys are ruled out before that.
-        if !may_match(fe_top_word(xp)) {
-            continue;
         }
         let group = matching_group(fe_to_u256(xp));
         if group != NO_MATCH {

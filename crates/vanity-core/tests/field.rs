@@ -130,6 +130,57 @@ fn limbs_top_word() {
     }
 }
 
+/// fe_neg_sum_top_word(a, b) is the top word of -a - b or 1 below it, on the CPU (over the
+/// pairs of limb_pairs, which include every limb at its bound) and on the GPU.
+#[test]
+fn limbs_neg_sum_top_word() {
+    let (a, b) = limb_pairs();
+    let p = big(&P);
+    let offset = fieldgen::neg_sum_offset(&fieldgen::limb_bounds());
+    let estimate = |x: &Limbs, y: &Limbs| -> u32 {
+        let limb = |k: usize| offset[k] as u32 - x[k] - y[k];
+        (limb(17) >> 3)
+            .wrapping_add(limb(18) << 10)
+            .wrapping_add(limb(19) << 23)
+    };
+    let expected: Vec<u32> = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| limbs::<8>(&((&p * 2u8 - value(x) % &p - value(y) % &p) % &p))[7])
+        .collect();
+    let mut seen = [false; 2];
+    for ((x, y), &top) in a.iter().zip(&b).zip(&expected) {
+        let gap = top.wrapping_sub(estimate(x, y)) as usize;
+        assert!(
+            gap < 2,
+            "fe_neg_sum_top_word is {gap} below for {x:?}, {y:?}"
+        );
+        seen[gap] = true;
+    }
+    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
+    let got = common::run(
+        gpu,
+        &source,
+        "test_neg_sum_top_word",
+        &[&words(&a), &words(&b)],
+        a.len() * 8,
+        a.len() as u32,
+    );
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert_eq!(got[i * 8 + 1], expected[i], "fe_to_u256 for {x:?}, {y:?}");
+        assert_eq!(
+            got[i * 8],
+            estimate(x, y),
+            "fe_neg_sum_top_word for {x:?}, {y:?}"
+        );
+    }
+}
+
 /// What fe_top_word computes, from the generated WGSL's formula: limbs 17, 18 and 19 shifted
 /// to bit 224, wrapping.
 fn top_word_estimate(x: &Limbs) -> u32 {

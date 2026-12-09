@@ -733,6 +733,24 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
 ///   and no carry from S (by the same bound), so A = 0xffffffff, and the canonical top word is
 ///   then 0 = A + 1
 fn fe_top_word(bounds: &[u64; N]) -> String {
+    let limb = |k: usize| {
+        if k.is_multiple_of(2) {
+            format!("(a[{}] & 0xffffu)", k / 2)
+        } else {
+            format!("(a[{}] >> 16u)", k / 2)
+        }
+    };
+    format!(
+        "// A with the top word of fe_to_u256(a) (bits 224..255) either A or A + 1 (mod 2^32), from\n\
+         // the top three limbs alone (the additions wrap).\n\
+         fn fe_top_word(a: Fe) -> u32 {{\n    return {};\n}}\n",
+        top_word(bounds, limb)
+    )
+}
+
+/// The sum that fe_top_word returns, for limbs within `bounds` given by `limb(k)`, after checking
+/// that it is the top word or 1 below (see fe_top_word).
+fn top_word(bounds: &[u64; N], limb: impl Fn(usize) -> String) -> String {
     const TOP: usize = 224;
     let bits = BITS as usize;
     let first = TOP / bits;
@@ -746,15 +764,11 @@ fn fe_top_word(bounds: &[u64; N]) -> String {
     let fold = (max >> 256) * &c;
     assert!(
         left_out + fold + c < &one << (TOP + 1),
-        "fe_top_word can be more than 1 below"
+        "the top word estimate can be more than 1 below"
     );
     let terms: Vec<String> = (first..N)
         .map(|k| {
-            let limb = if k % 2 == 0 {
-                format!("(a[{}] & 0xffffu)", k / 2)
-            } else {
-                format!("(a[{}] >> 16u)", k / 2)
-            };
+            let limb = limb(k);
             let shift = (bits * k) as isize - TOP as isize;
             match shift.cmp(&0) {
                 core::cmp::Ordering::Greater => format!("({limb} << {shift}u)"),
@@ -763,11 +777,34 @@ fn fe_top_word(bounds: &[u64; N]) -> String {
             }
         })
         .collect();
+    terms.join(" + ")
+}
+
+/// The multiple of p that fe_neg_sum_top_word takes a and b from: every limb at least the sum
+/// of two limb bounds, so that no limb of it minus a minus b goes below zero.
+pub fn neg_sum_offset(bounds: &[u64; N]) -> [u64; N] {
+    sub_offset(&std::array::from_fn(|k| 2 * bounds[k]))
+}
+
+/// fe_top_word of -a - b, without computing -a - b: the limbs of m * p - a - b (m * p from
+/// [`neg_sum_offset`]) are within the limbs of m * p, and only the top three are needed.
+fn fe_neg_sum_top_word(bounds: &[u64; N]) -> String {
+    let offset = neg_sum_offset(bounds);
+    let limb = |k: usize| {
+        let half = |x: &str| {
+            if k.is_multiple_of(2) {
+                format!("({x}[{}] & 0xffffu)", k / 2)
+            } else {
+                format!("({x}[{}] >> 16u)", k / 2)
+            }
+        };
+        format!("({}u - {} - {})", offset[k], half("a"), half("b"))
+    };
     format!(
-        "// A with the top word of fe_to_u256(a) (bits 224..255) either A or A + 1 (mod 2^32), from\n\
-         // the top three limbs alone (the additions wrap).\n\
-         fn fe_top_word(a: Fe) -> u32 {{\n    return {};\n}}\n",
-        terms.join(" + ")
+        "// fe_top_word(fe_sub(Fe(), fe_add(a, b))), but from the top three limbs of a and b alone:\n\
+         // the same estimate, for the limbs of a multiple of p minus a minus b.\n\
+         fn fe_neg_sum_top_word(a: Fe, b: Fe) -> u32 {{\n    return {};\n}}\n",
+        top_word(&offset, limb)
     )
 }
 
@@ -810,6 +847,7 @@ pub fn generate() -> String {
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
         fe_top_word(&bounds),
+        fe_neg_sum_top_word(&bounds),
         inv::fe_inv(),
     ];
     for part in parts {
