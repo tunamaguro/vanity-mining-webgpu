@@ -23,4 +23,3 @@ button:disabled { opacity: .5; cursor: default; }
 .key .label { font-weight: 600; }
 .key button { font-size: .8rem; padding: .2rem .6rem; }
 mark { background: #7b3fe455; color: inherit; border-radius: 2px; }
-.check { display: block; margin-top: .8rem; }

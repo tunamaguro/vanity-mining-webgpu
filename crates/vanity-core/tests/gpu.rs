@@ -48,15 +48,9 @@ fn expected(base: Scalar, pattern: &Pattern) -> BTreeSet<[u8; 32]> {
 }
 
 fn run(pattern: Pattern) {
-    run_with(pattern.clone(), false);
-    run_with(pattern, true);
-}
-
-fn run_with(pattern: Pattern, low_memory: bool) {
     let config = MinerConfig {
         threads: THREADS,
         batch: BATCH,
-        low_memory,
     };
     let mut miner = match pollster::block_on(Miner::new(pattern.clone(), config)) {
         Ok(m) => m,
@@ -74,12 +68,7 @@ fn run_with(pattern: Pattern, low_memory: bool) {
     let got: BTreeSet<[u8; 32]> = out.found.iter().map(|k| k.secret).collect();
     let want = expected(base, &pattern);
     assert!(!want.is_empty(), "test pattern too strict");
-    assert_eq!(
-        got,
-        want,
-        "GPU and CPU disagree for {} (low_memory={low_memory})",
-        pattern.describe()
-    );
+    assert_eq!(got, want, "GPU and CPU disagree for {}", pattern.describe());
 }
 
 #[test]

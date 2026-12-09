@@ -24,10 +24,6 @@ pub struct MinerConfig {
     pub threads: u32,
     /// Points on each side of a center per batch inversion.
     pub batch: u32,
-    /// Keep the batch-inversion scratch in a storage buffer instead of
-    /// per-invocation memory. Slower on desktop GPUs, but much lighter on the
-    /// shader compiler and registers; some mobile drivers need it.
-    pub low_memory: bool,
 }
 
 impl Default for MinerConfig {
@@ -35,7 +31,6 @@ impl Default for MinerConfig {
         MinerConfig {
             threads: 1 << 16,
             batch: 32,
-            low_memory: false,
         }
     }
 }
@@ -166,7 +161,9 @@ impl Miner {
         let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
-        let source = shader_source(&config);
+        let source = SHADER
+            .replace("__BATCH__", &config.batch.to_string())
+            .replace("__MAX_RESULTS__", &MAX_RESULTS.to_string());
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("search.wgsl"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -186,12 +183,16 @@ impl Miner {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let table = build_table(config.batch);
+        let table_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("table"),
+            contents: bytemuck::cast_slice(&table),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let params = build_params(&pattern, threads);
-        let mut consts = params.clone();
-        consts.extend(build_table(config.batch));
         let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("params+table"),
-            contents: bytemuck::cast_slice(&consts),
+            label: Some("params"),
+            contents: bytemuck::cast_slice(&params),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         let results_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -208,38 +209,27 @@ impl Miner {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let scratch_buf = config.low_memory.then(|| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scratch"),
-                size: u64::from(threads) * (u64::from(config.batch) + 1) * 32,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            })
-        });
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: state_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: params_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: results_buf.as_entire_binding(),
-            },
-        ];
-        if let Some(buf) = &scratch_buf {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: buf.as_entire_binding(),
-            });
-        }
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("search"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: state_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: table_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: results_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let validation = validation_scope.pop().await;
@@ -408,30 +398,6 @@ impl Miner {
         self.staging_buf.unmap();
         Ok(words)
     }
-}
-
-/// The WGSL with constants filled in and the unused `acc` variant removed.
-fn shader_source(config: &MinerConfig) -> String {
-    let drop = if config.low_memory {
-        "//@private"
-    } else {
-        "//@storage"
-    };
-    let mut out = String::with_capacity(SHADER.len());
-    let mut skipping = false;
-    for line in SHADER.lines() {
-        let t = line.trim();
-        if t == drop {
-            skipping = true;
-        } else if t == "//@end" {
-            skipping = false;
-        } else if !skipping && t != "//@private" && t != "//@storage" {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out.replace("__BATCH__", &config.batch.to_string())
-        .replace("__MAX_RESULTS__", &MAX_RESULTS.to_string())
 }
 
 /// (j+1)*G for j < batch, then (2*batch+1)*G; x and y as limbs.
