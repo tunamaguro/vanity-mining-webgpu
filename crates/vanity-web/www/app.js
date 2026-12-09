@@ -18,7 +18,7 @@ const KINDS = ["prefix", "suffix", "contains"];
  * short enough to stay far from the GPU timeout of the operating system (about 2 s on Windows)
  * and to keep the Stop button quick. */
 const TARGET_DISPATCH_MS = 200;
-/** Upper limit for the keys per lane in one dispatch, whatever the timing says. */
+/** Upper limit for the rounds per dispatch, whatever the timing says. */
 const MAX_STEPS = 1 << 16;
 const PROGRESS_EVERY_MS = 500;
 
