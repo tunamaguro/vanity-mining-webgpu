@@ -6,14 +6,15 @@
 //
 //     k + i * 2^64,  k + i * 2^64 + 1,  k + i * 2^64 + 2,  ...
 //
-// points[i] is the public key lane i looks at next. The CPU fills it once with
-// (k + i * 2^64) * G; after that it only lives here.
+// A lane moves on in rounds of KEYS = 2 * BATCH - 1 keys. A round looks at the keys
+// c - HALF, ..., c + HALF around a centre c (HALF = BATCH - 1), and points[i] holds the public
+// key C = c G of lane i's next centre. The CPU fills it once; after that it only lives here.
 //
-// A lane moves on in rounds of BATCH keys. With P the lane's point at the start of a round,
-// the round checks P, P + G, ..., P + (BATCH - 1) G and moves on to P + BATCH G. Each of those
-// is P + j G with j G read from `table`, so they are all independent additions to P, and an
-// affine addition P + Q needs 1 / (Q.x - P.x). Instead of one inversion per key, the round
-// inverts all BATCH denominators at once with Montgomery's trick:
+// Every key of a round is an addition to C: C ± j G for j = 1..HALF with j G read from `table`,
+// and the next centre C + KEYS G. An affine addition C + Q needs 1 / (Q.x - C.x), and
+// C + j G and C - j G need the same one, since -jG has the same x. So a round needs BATCH
+// inverses, d[j] = table[j].x - C.x, and it gets all of them from one inversion with
+// Montgomery's trick:
 //
 //     prod[j] = d[0] * d[1] * ... * d[j]        (BATCH - 1 multiplications)
 //     inv = 1 / prod[BATCH - 1]                 (one inversion)
@@ -21,10 +22,12 @@
 //         1 / d[j] = inv * prod[j - 1]
 //         inv = inv * d[j]                      (now 1 / prod[j - 1])
 //
-// so a key costs about 3 multiplications for the inversion instead of a whole fe_inv.
-// This needs P != ±j G for j = 1..BATCH, that is, a lane's key is never within BATCH of 0
-// (mod n). For a random base that never happens in practice; if it did, d[j] would be 0, the
-// whole round would come out wrong, and the CPU would reject anything it reported.
+// so two keys share about 3 multiplications for their inverse and 1/BATCH of an inversion.
+// Only x is computed for the keys that are checked; y only for the next centre.
+//
+// This needs C != ±Q for every Q in the table, that is, a lane's key is never within KEYS of 0
+// (mod n). For a random base that never happens in practice; if it did, some d[j] would be 0,
+// the whole round would come out wrong, and the CPU would reject anything it reported.
 //
 // A key that matches only leaves a note in `hits` saying where it was (lane, key offset in
 // this dispatch, group): the CPU rebuilds the secret key from that and checks the match again
@@ -32,9 +35,16 @@
 //
 // Check it with `cargo test --test search`.
 
+const HALF: u32 = BATCH - 1u;
+const KEYS: u32 = 2u * BATCH - 1u;
+
 struct Params {
-    // How many rounds of BATCH keys each lane moves on by in this dispatch.
+    // How many rounds of KEYS keys each lane moves on by in this dispatch.
     rounds: u32,
+    // BATCH again. The loops over the batch read their trip count from here, so a compiler
+    // cannot unroll them into BATCH copies of fe_mul: the code stays the same size for every
+    // batch (the UHD 770 slows down when the code grows).
+    batch: u32,
 }
 
 // A key that matched: lane `lane`, `step` keys into this dispatch, and the first pattern
@@ -56,7 +66,7 @@ struct Hits {
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
 @group(0) @binding(3) var<storage, read_write> hits: Hits;
-// table[j] = (j + 1) G for j = 0..BATCH.
+// table[j] = (j + 1) G for j < HALF, and table[HALF] = KEYS G.
 @group(0) @binding(4) var<storage, read> table: array<Point>;
 
 fn check(x: U256, lane: u32, step: u32) {
@@ -85,47 +95,54 @@ fn search(
         return;
     }
 
+    // The centre.
     var p = points[lane];
     var prod: array<U256, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
-        let first = round * BATCH;
+        let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
         var acc = fe_sub(table[0].x, p.x);
         prod[0] = acc;
-        for (var j = 1u; j < BATCH; j++) {
+        let batch = params.batch;
+        for (var j = 1u; j < batch; j++) {
             acc = fe_mul(acc, fe_sub(table[j].x, p.x));
             prod[j] = acc;
         }
         var inv = fe_inv(acc);
 
-        check(p.x, lane, first);
+        check(p.x, lane, centre);
 
-        // j = BATCH - 1 first: P + BATCH G is the next round's point, so it needs y as well.
         var next: Point;
-        {
-            let j = BATCH - 1u;
-            var inv_j = inv;
-            if j > 0u {
-                inv_j = fe_mul(inv, prod[j - 1u]);
-                inv = fe_mul(inv, fe_sub(table[j].x, p.x));
+        for (var j = batch; j > 0u; j--) {
+            let k = j - 1u;
+            var inv_k = inv;
+            if k > 0u {
+                inv_k = fe_mul(inv, prod[k - 1u]);
+                inv = fe_mul(inv, fe_sub(table[k].x, p.x));
             }
-            let lambda = fe_mul(fe_sub(table[j].y, p.y), inv_j);
-            let x = fe_sub(fe_sub(fe_sqr(lambda), p.x), table[j].x);
-            let y = fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y);
-            next = Point(x, y);
-        }
-        // Then P + j G for j = BATCH - 1 down to 1: only x is needed to check them.
-        for (var j = BATCH - 1u; j >= 1u; j--) {
-            let i = j - 1u;
-            var inv_i = inv;
-            if i > 0u {
-                inv_i = fe_mul(inv, prod[i - 1u]);
-                inv = fe_mul(inv, fe_sub(table[i].x, p.x));
+            let q = table[k];
+            // table[HALF] gives the next centre, the others two keys each: C + q, then C - q,
+            // whose slope uses -q.y.
+            let is_next = k == HALF;
+            let signs = select(2u, 1u, is_next);
+            for (var sign = 0u; sign < signs; sign++) {
+                let minus = sign == 1u;
+                var dy: U256;
+                if minus {
+                    dy = fe_add(q.y, p.y);
+                } else {
+                    dy = fe_sub(q.y, p.y);
+                }
+                // For C - q this is minus the slope, which squares to the same.
+                let lambda = fe_mul(dy, inv_k);
+                let x = fe_sub(fe_sub(fe_sqr(lambda), p.x), q.x);
+                if is_next {
+                    next = Point(x, fe_sub(fe_mul(lambda, fe_sub(p.x, x)), p.y));
+                } else {
+                    check(x, lane, select(centre + j, centre - j, minus));
+                }
             }
-            let lambda = fe_mul(fe_sub(table[i].y, p.y), inv_i);
-            let x = fe_sub(fe_sub(fe_sqr(lambda), p.x), table[i].x);
-            check(x, lane, first + j);
         }
         p = next;
     }

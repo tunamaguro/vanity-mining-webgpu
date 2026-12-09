@@ -5,9 +5,10 @@
 //! along its public keys, so the GPU steps with point additions instead of computing k·G for
 //! every key. Lanes are 2^64 keys apart, so they never run into each other.
 //!
-//! A lane moves on in rounds of `batch` keys: from its point P, a round computes P + G, ...,
-//! P + batch·G from a table of j·G and shares one field inversion between all of them
-//! (Montgomery's trick, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
+//! A lane moves on in rounds of 2·batch − 1 keys around a centre c: from the centre's point C, a
+//! round computes C ± j·G for j = 1..batch − 1 and the next centre from a table of j·G, and
+//! shares one field inversion between all `batch` denominators (Montgomery's trick; C + jG and
+//! C − jG share theirs, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
 //! `32 · batch` bytes of private memory per thread.
 //!
 //! The CPU computes each lane's first public key once, with k256. After that the points live on
@@ -156,9 +157,10 @@ impl Search {
         Self::with_batch(gpu, patterns, base, threads, DEFAULT_BATCH).await
     }
 
-    /// Like [`Search::new`], with `batch` keys per lane and round. Each thread keeps `batch`
-    /// field elements (32 bytes each) in private memory, so devices with little memory want a
-    /// small batch; 1 works everywhere but pays a whole inversion for every key.
+    /// Like [`Search::new`], with `batch` field inversions shared per lane and round, which
+    /// makes 2·batch − 1 keys per round. Each thread keeps `batch` field elements (32 bytes
+    /// each) in private memory, so devices with little memory want a small batch; 1 works
+    /// everywhere but pays a whole inversion for every key.
     ///
     /// # Panics
     ///
@@ -182,7 +184,7 @@ impl Search {
 
         let points = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("points"),
-            contents: &to_bytes(start_points(&base, threads).as_flattened()),
+            contents: &to_bytes(start_points(&centre(base, batch), threads).as_flattened()),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -300,14 +302,19 @@ impl Search {
         .sum()
     }
 
-    /// Keys per lane and round.
+    /// Field elements per thread that share one inversion.
     pub fn batch(&self) -> u32 {
         self.batch
     }
 
+    /// Keys per lane and round: 2·batch − 1.
+    pub fn keys_per_round(&self) -> u32 {
+        2 * self.batch - 1
+    }
+
     /// How many keys one [`Search::advance`]`(rounds)` checks against the patterns.
     pub fn keys_per_advance(&self, rounds: u32) -> u64 {
-        u64::from(self.threads) * u64::from(rounds) * u64::from(self.batch)
+        u64::from(self.threads) * u64::from(rounds) * u64::from(self.keys_per_round())
     }
 
     pub fn patterns(&self) -> &Patterns {
@@ -337,14 +344,14 @@ impl Search {
     ///
     /// As [`Search::new`], if a lane would start at key 0.
     pub fn restart(&mut self, base: Scalar) {
-        let starts = start_points(&base, self.threads);
+        let starts = start_points(&centre(base, self.batch), self.threads);
         self.queue
             .write_buffer(&self.points, 0, &to_bytes(starts.as_flattened()));
         self.base = base;
         self.position = 0;
     }
 
-    /// Moves every lane on by `rounds` rounds of [`Search::batch`] keys, waits for the GPU, and
+    /// Moves every lane on by `rounds` rounds of [`Search::keys_per_round`] keys, waits for the GPU, and
     /// returns the keys on the way that matched, after checking each of them on the CPU.
     ///
     /// The time this takes grows with [`Search::keys_per_advance`]. Keep it well under a second
@@ -355,11 +362,11 @@ impl Search {
     /// If one lane would move on by 2^32 keys or more in this call.
     pub async fn advance(&mut self, rounds: u32) -> Result<Batch> {
         let start = self.position;
-        let steps = u32::try_from(u64::from(rounds) * u64::from(self.batch))
+        let steps = u32::try_from(u64::from(rounds) * u64::from(self.keys_per_round()))
             .expect("fewer than 2^32 keys per lane in one dispatch");
         // Queued writes land before the next submit, so the dispatch sees both.
         self.queue
-            .write_buffer(&self.params, 0, &rounds.to_le_bytes());
+            .write_buffer(&self.params, 0, &to_bytes(&[rounds, self.batch]));
         self.queue.write_buffer(&self.hits, 0, &0u32.to_le_bytes());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -387,7 +394,8 @@ impl Search {
         })
     }
 
-    /// Every lane's current public key, as the shader stores it. Mostly for tests.
+    /// Every lane's next centre, the public key of [`Search::secret_key`]`(lane, position +
+    /// batch − 1)`, as the shader stores it. Mostly for tests.
     pub async fn read_points(&self) -> Result<Vec<PointWords>> {
         let words = read_buffer(&self.device, &self.queue, &self.points).await?;
         Ok(words.as_chunks::<16>().0.to_vec())
@@ -554,14 +562,23 @@ fn start_points(base: &Scalar, threads: u32) -> Vec<PointWords> {
         .collect()
 }
 
-/// j·G for j = 1..=batch, the points a round adds to a lane's point.
+/// The key of lane 0's first centre: the middle of its first round.
+fn centre(base: Scalar, batch: u32) -> Scalar {
+    base + Scalar::from(u64::from(batch - 1))
+}
+
+/// What a round adds to a centre: j·G for j = 1..batch − 1, then (2·batch − 1)·G to get to the
+/// next centre.
 fn table_points(batch: u32) -> Vec<PointWords> {
     let mut projective = Vec::with_capacity(batch as usize);
     let mut point = ProjectivePoint::GENERATOR;
-    for _ in 0..batch {
+    for _ in 1..batch {
         projective.push(point);
         point += ProjectivePoint::GENERATOR;
     }
+    projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
+        2 * batch - 1,
+    ))));
     let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
     ProjectivePoint::batch_normalize(&projective, &mut affine);
     affine

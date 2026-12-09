@@ -29,7 +29,7 @@ fn walk() {
             check_lanes(&search, &base);
             for rounds in [0, 1, 3, 2] {
                 advance(&mut search, rounds);
-                assert_eq!(search.position() % u64::from(batch), 0);
+                assert_eq!(search.position() % u64::from(2 * batch - 1), 0);
                 check_lanes(&search, &base);
             }
         }
@@ -119,7 +119,10 @@ fn too_many_hits() {
     let rounds = 4;
     let batch = advance(&mut search, rounds);
     assert_eq!(batch.found.len() as u32, HIT_CAPACITY);
-    assert_eq!(batch.dropped, THREADS * rounds * 6 - HIT_CAPACITY);
+    assert_eq!(
+        batch.dropped,
+        THREADS * rounds * search.keys_per_round() - HIT_CAPACITY
+    );
     for f in &batch.found {
         let first = f.npub().as_bytes()[nip19::NPUB_PREFIX.len()];
         assert_eq!(ALPHABET[f.group], first, "group of {f:?}");
@@ -164,8 +167,11 @@ fn random_base() {
 
     // The start points come from the CPU, so this holds even before the kernel walks.
     let got = pollster::block_on(a.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
+    let half = u64::from(a.batch() - 1);
     for (lane, got) in (0..THREADS).zip(&got) {
-        let expected = point_words(&ProjectivePoint::mul_by_generator(&a.secret_key(lane, 0)));
+        let expected = point_words(&ProjectivePoint::mul_by_generator(
+            &a.secret_key(lane, half),
+        ));
         assert_eq!(
             *got, expected,
             "lane {lane} does not start at its secret key's point"
@@ -224,9 +230,10 @@ fn x_bytes(key: &BigUint) -> [u8; 32] {
     be_bytes(words[..8].try_into().unwrap())
 }
 
-/// Checks that every lane holds the public key of k + lane·2^64 + position.
+/// Checks that every lane holds the public key of its next centre, k + lane·2^64 + position +
+/// batch − 1.
 fn check_lanes(search: &Search, base: &BigUint) {
-    let position = search.position();
+    let position = search.position() + u64::from(search.batch() - 1);
     let keys: Vec<BigUint> = (0..THREADS)
         .map(|lane| lane_key(base, lane, position))
         .collect();
