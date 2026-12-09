@@ -1,5 +1,6 @@
-// The key search kernel. Needs u256.wgsl, field.wgsl, point.wgsl, npub.wgsl and pattern.wgsl
-// in front of it, and a line `const BATCH: u32 = ...;` (search.rs writes it).
+// The key search kernel. Needs u256.wgsl, field.wgsl, point.wgsl and the matcher that
+// matcher.rs generates for the patterns in front of it, and a line `const BATCH: u32 = ...;`
+// (search.rs puts all of that together).
 //
 // Keys are walked in lanes. The CPU picks a random base key k, and thread i owns the lane
 //
@@ -53,13 +54,13 @@ struct Hits {
 
 @group(0) @binding(0) var<storage, read_write> points: array<Point>;
 @group(0) @binding(1) var<uniform> params: Params;
-// Binding 2 is `conditions`, declared in pattern.wgsl.
+// Binding 2 is the checksum table, declared by the matcher if the patterns need it.
 @group(0) @binding(3) var<storage, read_write> hits: Hits;
 // table[j] = (j + 1) G for j = 0..BATCH.
 @group(0) @binding(4) var<storage, read> table: array<Point>;
 
 fn check(x: U256, lane: u32, step: u32) {
-    let group = matching_group(npub_chars(x));
+    let group = matching_group(x);
     if group != NO_MATCH {
         // Other threads may be recording hits at the same moment. atomicAdd returns the
         // count from before this thread's increment, so every hit gets its own slot.
@@ -73,7 +74,12 @@ fn check(x: U256, lane: u32, step: u32) {
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
 @compute @workgroup_size(64)
-fn search(@builtin(global_invocation_id) id: vec3<u32>) {
+fn search(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local_index: u32,
+) {
+    // Before any thread leaves: it waits for the whole workgroup.
+    load_checksum_table(local_index);
     let lane = id.x;
     if lane >= arrayLength(&points) {
         return;

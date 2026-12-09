@@ -19,7 +19,8 @@
 //! key per base, and start over with `Search::reseed` (or [`Search::restart`] with a fresh
 //! random base) before looking for the next one.
 //!
-//! On the way, the GPU checks every key's npub against the [`Patterns`]. It only reports where
+//! On the way, the GPU checks every key's npub against the [`Patterns`], with code generated for
+//! them by [`matcher`]. It only reports where
 //! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
 //! computes the public key again with k256 and checks the patterns itself before handing the
 //! key out as a [`Found`].
@@ -38,6 +39,7 @@ use wgpu::util::DeviceExt;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::gpu::Gpu;
+use crate::matcher;
 use crate::nip19;
 use crate::pattern::Patterns;
 use crate::shader;
@@ -122,7 +124,7 @@ pub struct Search {
     params: wgpu::Buffer,
     hits: wgpu::Buffer,
     hits_readback: wgpu::Buffer,
-    conditions: wgpu::Buffer,
+    checksum_table: wgpu::Buffer,
     table: wgpu::Buffer,
     patterns: Patterns,
     base: Scalar,
@@ -191,9 +193,9 @@ impl Search {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let conditions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("conditions"),
-            contents: &to_bytes(&patterns.to_gpu_words()),
+        let checksum_table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("checksum table"),
+            contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -239,7 +241,7 @@ impl Search {
                 layout_entry(4, storage(true)),
             ],
         });
-        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &conditions, &hits, &table]
+        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &checksum_table, &hits, &table]
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -252,7 +254,7 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, batch).await?;
+        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -263,7 +265,7 @@ impl Search {
             params,
             hits,
             hits_readback,
-            conditions,
+            checksum_table,
             table,
             patterns,
             base,
@@ -288,7 +290,7 @@ impl Search {
         [
             &self.points,
             &self.params,
-            &self.conditions,
+            &self.checksum_table,
             &self.table,
             &self.hits,
             &self.hits_readback,
@@ -423,16 +425,17 @@ impl Search {
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
+    patterns: &Patterns,
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
     let constants = format!("const BATCH: u32 = {batch}u;\n");
+    let matcher = matcher::wgsl(patterns);
     let source = [
         constants.as_str(),
         shader::U256,
         shader::FIELD,
         shader::POINT,
-        shader::NPUB,
-        shader::PATTERN,
+        matcher.as_str(),
         shader::SEARCH,
     ]
     .join("\n");

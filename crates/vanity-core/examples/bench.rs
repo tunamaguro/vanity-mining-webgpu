@@ -38,7 +38,10 @@ fn main() {
     let options = parse();
     let gpu = pollster::block_on(Gpu::new()).expect("a GPU");
     let info = gpu.adapter.get_info();
-    println!("# adapter: {} ({:?}, {} {})", info.name, info.backend, info.driver, info.driver_info);
+    println!(
+        "# adapter: {} ({:?}, {} {})",
+        info.name, info.backend, info.driver, info.driver_info
+    );
 
     let patterns: Patterns = {
         let groups = options
@@ -66,7 +69,11 @@ fn main() {
             // Twice the threads take about twice as long per round; do not even try a round
             // that would come near the GPU timeout.
             if round * 2 > options.max_round {
-                println!("threads {}: one round would take about {:?}, stopping", threads * 2, round * 2);
+                println!(
+                    "threads {}: one round would take about {:?}, stopping",
+                    threads * 2,
+                    round * 2
+                );
                 break;
             }
             threads *= 2;
@@ -149,7 +156,10 @@ fn measure(
 /// Runs one dispatch and returns how many keys it checked.
 fn advance(search: &mut Search, steps: u32) -> u64 {
     let batch = pollster::block_on(search.advance(steps)).expect("dispatch");
-    assert!(batch.found.is_empty(), "the bench patterns should not match: {batch:?}");
+    assert!(
+        batch.found.is_empty(),
+        "the bench patterns should not match: {batch:?}"
+    );
     search.keys_per_advance(steps)
 }
 

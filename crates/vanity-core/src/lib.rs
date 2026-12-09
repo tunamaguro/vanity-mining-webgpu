@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod gpu;
+pub mod matcher;
 pub mod nip19;
 pub mod pattern;
 pub mod search;
