@@ -112,27 +112,30 @@ fn search(
 
     // The centre.
     var p = fe_point(points[lane]);
-    // prod[j], the 10 words of its Fe split over three arrays (words 0-3, 4-7 and 8-9). As
-    // one array of Fe, the UHD 770 got slower with every increase of BATCH (70 Mkeys/s at 32,
-    // 55 at 128); split like this, it runs at 94 and 85. Arrays whose elements are vectors
-    // seem to be what its compiler handles best.
-    var prod_a: array<vec4<u32>, BATCH>;
-    var prod_b: array<vec4<u32>, BATCH>;
-    var prod_c: array<vec2<u32>, BATCH>;
+    // prod[j], the 10 words of its Fe as 5 vec2. How this array is laid out matters to the
+    // compilers. As one array of Fe, the UHD 770 under Vulkan ran 3% slower (and once got
+    // slower with every increase of BATCH). As three arrays of vec4, vec4 and vec2, which DXC
+    // splits into ten arrays of single words, the RTX 4080 under DX12 ran 7% (prefixes) to
+    // 15% (suffixes) slower than this.
+    var prod: array<array<vec2<u32>, 5>, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
         let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
         var acc = fe_sub(table[0].x, p.x);
-        prod_a[0] = vec4(acc[0], acc[1], acc[2], acc[3]);
-        prod_b[0] = vec4(acc[4], acc[5], acc[6], acc[7]);
-        prod_c[0] = vec2(acc[8], acc[9]);
+        prod[0][0] = vec2(acc[0], acc[1]);
+        prod[0][1] = vec2(acc[2], acc[3]);
+        prod[0][2] = vec2(acc[4], acc[5]);
+        prod[0][3] = vec2(acc[6], acc[7]);
+        prod[0][4] = vec2(acc[8], acc[9]);
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
             acc = fe_mul_wide(acc, fe_sub_wide(table[j].x, p.x));
-            prod_a[j] = vec4(acc[0], acc[1], acc[2], acc[3]);
-            prod_b[j] = vec4(acc[4], acc[5], acc[6], acc[7]);
-            prod_c[j] = vec2(acc[8], acc[9]);
+            prod[j][0] = vec2(acc[0], acc[1]);
+            prod[j][1] = vec2(acc[2], acc[3]);
+            prod[j][2] = vec2(acc[4], acc[5]);
+            prod[j][3] = vec2(acc[6], acc[7]);
+            prod[j][4] = vec2(acc[8], acc[9]);
         }
         // fe_inv keeps many values live, and p.y is not needed again until after it: it waits
         // in this lane's slot of points (written again at the end of the dispatch), word by
@@ -150,10 +153,9 @@ fn search(
             let k = j - 1u;
             var inv_k = inv;
             if k > 0u {
-                let a = prod_a[k - 1u];
-                let b = prod_b[k - 1u];
-                let c = prod_c[k - 1u];
-                inv_k = fe_mul(inv, Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y));
+                let w = prod[k - 1u];
+                inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
                 inv = fe_mul_wide(inv, fe_sub_wide(table[k].x, p.x));
             }
             let q = table[k];
