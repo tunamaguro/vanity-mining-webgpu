@@ -53,6 +53,10 @@ wasm-bindgen --target web --no-typescript --out-dir crates/vanity-web/www/pkg \
 python3 -m http.server -d crates/vanity-web/www 8000
 ```
 
+## リリース
+
+Actions タブの「Release」ワークフローを「Run workflow」で手動実行すると、各 OS 向けの CLI (`nostr-vanity-<target>.tar.gz` / `.zip`) と Web 版の静的サイト (`nostr-vanity-web.zip` / `.tar.gz`)、`SHA256SUMS` をビルドし、`yyyy.mm.dd.N` (日本時間の日付。同じ日の 2 回目以降は N が 1, 2, … と増える) のタグで GitHub Release を作ります。main から実行したときだけ動き、タグは main の最新コミットに付きます。
+
 ## WSL2
 
 WSL2 には NVIDIA の Vulkan ドライバがありません。そのため Mesa の Dozen (Vulkan を Direct3D 12 に変換するドライバ) を通して Windows 側の GPU ドライバを使います。devshell は `/dev/dxg` があると次の設定を入れます。

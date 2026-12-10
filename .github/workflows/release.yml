@@ -1,0 +1,217 @@
+name: Release
+
+# Builds the command-line binaries for each platform and the web front end, then publishes them
+# as a GitHub Release tagged yyyy.mm.dd.N (the date in Japan time; N counts up from 0 for each
+# release made the same day). Run it by hand from the Actions tab ("Run workflow") on main; runs
+# started from any other branch are skipped.
+on:
+  workflow_dispatch:
+
+# Two runs at once could pick the same tag, so a second run waits for the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.target }})
+    # Only reviewed code on main is released.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 links against an older glibc, so the binary runs on more distributions.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the channel and components from rust-toolchain.toml and adds the target.
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: ${{ matrix.target }}
+          # Release builds start from scratch rather than from a cache.
+          cache: false
+          # The action defaults to "-D warnings"; a warning shouldn't stop a release.
+          rustflags: ""
+
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p vanity-cli --target "$TARGET"
+
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="nostr-vanity-$TARGET"
+          mkdir -p "dist/$name"
+          case "$TARGET" in
+            *windows*) exe=nostr-vanity.exe ;;
+            *) exe=nostr-vanity ;;
+          esac
+          cp "target/$TARGET/release/$exe" README.md "dist/$name/"
+          cd dist
+          case "$TARGET" in
+            *windows*) pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'" ;;
+            *) tar -czf "$name.tar.gz" "$name" ;;
+          esac
+          rm -r "$name"
+          ls -l
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  web:
+    name: Web
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # No Nix store cache here: Nix trusts a restored store without checking signatures, so a
+      # poisoned cache entry would end up in the release. Like the CLI, build from scratch.
+      - name: Build
+        run: |
+          nix build .#web --print-build-logs
+          mkdir dist
+          # The Nix store copy is read-only; archive plain files with ordinary permissions.
+          cp -rL --no-preserve=mode,ownership result nostr-vanity-web
+          zip -r dist/nostr-vanity-web.zip nostr-vanity-web
+          tar -czf dist/nostr-vanity-web.tar.gz nostr-vanity-web
+          ls -l dist
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [cli, web]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # Protection rules for publishing (allowed branches, reviewers) live in this environment's
+    # settings.
+    environment: release
+    permissions:
+      # To push the tag and create the release.
+      contents: write
+      # For the build provenance attestation (Sigstore certificate, attestation storage).
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      # Fetch the expected artifacts by name only. Anything else uploaded during the run (for
+      # example by a compromised build dependency) is left out instead of overwriting files.
+      - name: Download CLI artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: dist
+
+      - name: Check the file list
+        working-directory: dist
+        run: |
+          expected="$(printf '%s\n' \
+            nostr-vanity-aarch64-apple-darwin.tar.gz \
+            nostr-vanity-aarch64-pc-windows-msvc.zip \
+            nostr-vanity-aarch64-unknown-linux-gnu.tar.gz \
+            nostr-vanity-web.tar.gz \
+            nostr-vanity-web.zip \
+            nostr-vanity-x86_64-apple-darwin.tar.gz \
+            nostr-vanity-x86_64-pc-windows-msvc.zip \
+            nostr-vanity-x86_64-unknown-linux-gnu.tar.gz)"
+          actual="$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::dist/ does not hold exactly the expected files"
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      # Signed SLSA build provenance for every file in SHA256SUMS. Verify a download with
+      # `gh attestation verify <file> -R <owner>/<repo>`.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Pick the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          date="$(TZ=Asia/Tokyo date +%Y.%m.%d)"
+          # The highest N already used today, from the existing tags; -1 when there are none.
+          last="$(gh api "repos/$REPO/git/matching-refs/tags/$date." --jq '.[].ref' \
+            | sed -n "s|^refs/tags/$date\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+          tag="$date.$(( ${last:--1} + 1 ))"
+          echo "Tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$REPO" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
