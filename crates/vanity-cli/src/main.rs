@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use vanity_core::Result;
 use vanity_core::gpu::{self, Gpu};
 use vanity_core::pattern::{Condition, Group, Kind, Patterns};
-use vanity_core::search::{Found, MAX_THREADS, Search};
+use vanity_core::search::{Found, MAX_BATCH, MAX_THREADS, Search};
+use vanity_core::tune::BatchTuner;
 
 /// How long one GPU dispatch should take. Long enough that waiting for the result costs
 /// little, short enough to stay far from the GPU timeout of the operating system (about 2 s
@@ -43,6 +44,10 @@ Options:
   -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
   -n, --count <N>        Stop after N keys (default 1)
       --threads <N>      GPU threads, each walking its own run of keys (default 65536)
+      --batch <N>        Batch size of the GPU search, 1 to 1024. A larger batch takes fewer
+                         operations per key but more GPU memory per thread. Without this
+                         option the search uses 32, and if it is expected to take more than
+                         five minutes, it tries larger batches and keeps the fastest
       --list-adapters    List the GPUs that wgpu can see, and exit
   -h, --help             Print this help
   -V, --version          Print the version
@@ -72,6 +77,8 @@ struct Args {
     format: Format,
     count: u64,
     threads: u32,
+    /// `None`: let the search pick (see vanity_core::tune).
+    batch: Option<u32>,
 }
 
 enum PatternArg {
@@ -127,6 +134,7 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
         format: Format::Npub,
         count: 1,
         threads: DEFAULT_THREADS,
+        batch: None,
     };
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next()? {
@@ -165,6 +173,13 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
                     return Err(format!("--threads must be between 1 and {MAX_THREADS}").into());
                 }
             }
+            Long("batch") => {
+                let batch = parser.value()?.parse()?;
+                if !(1..=MAX_BATCH).contains(&batch) {
+                    return Err(format!("--batch must be between 1 and {MAX_BATCH}").into());
+                }
+                args.batch = Some(batch);
+            }
             Long("list-adapters") => return Ok(Command::ListAdapters),
             Short('h') | Long("help") => return Ok(Command::Help),
             Short('V') | Long("version") => return Ok(Command::Version),
@@ -198,10 +213,20 @@ async fn run(args: &Args) -> Result<()> {
         human(expected)
     );
 
-    let mut search = Search::random(&gpu, patterns, args.threads).await?;
+    // One tuner for the whole run: after a key, the search starts over with the batch it has.
+    let mut tuner = match args.batch {
+        Some(batch) => BatchTuner::fixed(args.threads, batch),
+        None => BatchTuner::new(
+            args.threads,
+            TARGET_DISPATCH.as_secs_f64(),
+            args.count as f64 * expected,
+        ),
+    };
+    let mut search = Search::random_with_batch(&gpu, patterns, args.threads, tuner.batch()).await?;
     let mut progress = Progress::new(expected);
     let mut steps = 1;
     let mut found = 0;
+    let mut settled = tuner.is_settled();
     loop {
         let started = Instant::now();
         let batch = search.advance(steps).await?;
@@ -221,8 +246,40 @@ async fn run(args: &Args) -> Result<()> {
             search.reseed();
         }
 
+        if let Some(batch) = tuner.record(steps, took.as_secs_f64()) {
+            let points = search.points_per_round();
+            let patterns = search.patterns().clone();
+            // The old buffers go before the new ones are made.
+            drop(search);
+            search = match Search::random_with_batch(&gpu, patterns.clone(), args.threads, batch)
+                .await
+            {
+                Ok(search) => search,
+                Err(error) => {
+                    let fallback = tuner.failed();
+                    progress.clear();
+                    eprintln!("batch {batch} failed, staying at {fallback}: {error}");
+                    Search::random_with_batch(&gpu, patterns, args.threads, fallback).await?
+                }
+            };
+            // As many keys per dispatch as before, so about as long.
+            steps = (steps * points / search.points_per_round()).max(1);
+        } else {
+            steps = next_steps(steps, took);
+        }
+        if !settled && tuner.is_settled() {
+            settled = true;
+            if tuner.timed().len() > 1 {
+                progress.clear();
+                let timed: Vec<String> = tuner
+                    .timed()
+                    .iter()
+                    .map(|&(batch, rate)| format!("{batch}: {} keys/s", human(rate)))
+                    .collect();
+                eprintln!("batch {} (timed {})", tuner.batch(), timed.join(", "));
+            }
+        }
         progress.show();
-        steps = next_steps(steps, took);
     }
 }
 
@@ -242,7 +299,8 @@ fn patterns(args: &[PatternArg]) -> Result<Patterns> {
 /// at most twofold at a time so one odd measurement does not throw it off.
 fn next_steps(steps: u32, took: Duration) -> u32 {
     let ratio = TARGET_DISPATCH.as_secs_f64() / took.as_secs_f64().max(1e-6);
-    let next = (f64::from(steps) * ratio.clamp(0.5, 2.0)) as u32;
+    // Rounded, not truncated: truncating would shrink e.g. 2 rounds that took 1% too long to 1.
+    let next = (f64::from(steps) * ratio.clamp(0.5, 2.0)).round() as u32;
     next.clamp(1, MAX_STEPS)
 }
 

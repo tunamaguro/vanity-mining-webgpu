@@ -221,7 +221,8 @@ label {
   width: 7rem;
 }
 
-#threads {
+#threads,
+#batch {
   width: 10rem;
 }
 

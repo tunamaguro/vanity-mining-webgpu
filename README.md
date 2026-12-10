@@ -25,6 +25,7 @@ nostr-vanity --suffix 7 --format hex
 
 - 見つかった鍵は stdout に出ます (`--format npub` なら npub/nsec、`--format hex` なら公開鍵/秘密鍵の hex)。進捗は stderr です
 - `-n` で探す鍵の数を指定します
+- 5 分以上かかりそうな探索では、最初の 10〜20 秒で、その GPU で一番速いバッチサイズを測って選びます (stderr に `batch 128 (timed ...)` のように出ます)。`--batch 32` のように指定すると、その値に固定します
 - GPU は `WGPU_ADAPTER_NAME=nvidia` のように名前の一部で選べます。使える GPU は `--list-adapters` で一覧できます
 - WSL2 では GPU ドライバの設定が要るので、このリポジトリで `nix develop` に入ってから実行してください
 - すべてのオプションは `nostr-vanity --help` で確認できます

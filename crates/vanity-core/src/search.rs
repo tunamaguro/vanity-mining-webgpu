@@ -9,7 +9,8 @@
 //! round computes C ± j·G for j = 1..batch − 1 and the next centre from a table of j·G, and
 //! shares one field inversion between all `batch` denominators (Montgomery's trick; C + jG and
 //! C − jG share theirs, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
-//! `32 · batch` bytes of private memory per thread.
+//! `40 · batch` bytes of private memory per thread; which batch is fastest depends on the device
+//! (see [`tune`](crate::tune)).
 //!
 //! Each point also stands for two more keys: secp256k1's endomorphism λ·(x, y) = (β·x, y) means
 //! that λ·k and λ²·k have the public keys at β·x and β²·x, and the npub only depends on x. So
@@ -58,7 +59,9 @@ pub const WORKGROUP_SIZE: u32 = 64;
 /// 128 MiB that every device can bind as one storage buffer.
 pub const MAX_THREADS: u32 = 1 << 21;
 
-/// Keys per lane and round when the caller does not choose: see [`Search::with_batch`].
+/// Field inversions shared per lane and round when the caller does not choose: see
+/// [`Search::with_batch`]. Small enough for devices with little memory; the fastest batch
+/// depends on the device, and [`tune`](crate::tune) looks for it during long searches.
 pub const DEFAULT_BATCH: u32 = 32;
 
 /// The largest batch [`Search::with_batch`] accepts.
@@ -161,8 +164,23 @@ impl Search {
     /// If the operating system cannot provide random numbers, and as [`Search::new`].
     #[cfg(feature = "os-rng")]
     pub async fn random(gpu: &Gpu, patterns: Patterns, threads: u32) -> Result<Self> {
+        Self::random_with_batch(gpu, patterns, threads, DEFAULT_BATCH).await
+    }
+
+    /// Like [`Search::random`], with `batch` as in [`Search::with_batch`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Search::random`] and [`Search::with_batch`].
+    #[cfg(feature = "os-rng")]
+    pub async fn random_with_batch(
+        gpu: &Gpu,
+        patterns: Patterns,
+        threads: u32,
+        batch: u32,
+    ) -> Result<Self> {
         let base = NonZeroScalar::generate();
-        Self::new(gpu, patterns, *base.as_ref(), threads).await
+        Self::with_batch(gpu, patterns, *base.as_ref(), threads, batch).await
     }
 
     /// A search for `patterns` over `threads` lanes, from the base key `base`.
@@ -176,7 +194,7 @@ impl Search {
     }
 
     /// Like [`Search::new`], with `batch` field inversions shared per lane and round, which
-    /// makes 2·batch − 1 keys per round. Each thread keeps `batch` field elements (32 bytes
+    /// makes 2·batch − 1 keys per round. Each thread keeps `batch` field elements (40 bytes
     /// each) in private memory, so devices with little memory want a small batch; 1 works
     /// everywhere but pays a whole inversion for every key.
     ///

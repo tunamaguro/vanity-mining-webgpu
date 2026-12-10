@@ -17,7 +17,7 @@ naga crates/vanity-core/tests/smoke.wgsl   # WGSL の検証 (出力ファイル�
 
 `crates/vanity-core/src/shaders/field_limbs.wgsl` (体の元の 13bit limb 表現と、その加減乗算・逆元・変換) は `tests/fieldgen/` が生成したファイルです (`mod.rs` が加減乗算と変換、`inv.rs` が safegcd の逆元)。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します (ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致するかを確かめます)。生成器は各値の上限を追って 32bit を超えないことを確かめ、`tests/field.rs` はその上限いっぱいの limb でも試します。`inv.rs` は同じ逆元の手順を CPU でも動かし、WGSL が頼る範囲 (i32 に収まるなど) を assert で確かめます (`inv_steps`)。
 
-速さは `cargo run --release -p vanity-core --example bench -- --sweep` で測ります (`--batch`、`--threads`、`--pattern` などは `examples/bench.rs` の先頭を参照)。`--example fieldbench` は体の乗算だけの速さを比べるためのものです。
+速さは `cargo run --release -p vanity-core --example bench -- --sweep` で測ります (`--batch`、`--threads`、`--pattern` などは `examples/bench.rs` の先頭を参照)。CLI と Web が長い探索でバッチサイズを選ぶ手順は `src/tune.rs` にあり、`tests/tune.rs` が速さを模擬した端末で確かめます。`--example fieldbench` は体の乗算だけの速さを比べるためのものです。
 
 devshell には Rust ツールチェーン、`naga` (wgpu と同じ版の WGSL コンパイラ)、`wgsl-analyzer` (LSP)、`vulkaninfo`、`wasm-bindgen` が入っています。
 Vulkan ドライバも nixpkgs の Mesa を使うので、ホストに Vulkan を入れる必要はありません。

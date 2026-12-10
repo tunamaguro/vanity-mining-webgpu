@@ -5,10 +5,12 @@
 // like the command line. Everything else is here, including the random base keys.
 
 import init, {
+  BatchTuner,
   Gpu,
   Patterns,
   Searcher,
   conditionError,
+  maxBatch,
   maxThreads,
 } from "./pkg/vanity_web.js";
 
@@ -194,7 +196,15 @@ function readOptions() {
   if (!Number.isInteger(threads) || threads < 1 || threads > max) {
     throw new Error(`GPU threads must be between 1 and ${max}.`);
   }
-  return { count, threads, format: $("format").value };
+  // "auto", or a number for a batch the user chose.
+  let batch = $("batch").value;
+  if (batch !== "auto") {
+    batch = Number(batch);
+    if (!Number.isInteger(batch) || batch < 1 || batch > maxBatch()) {
+      throw new Error(`The batch size must be between 1 and ${maxBatch()}.`);
+    }
+  }
+  return { count, threads, batch, format: $("format").value };
 }
 
 async function search() {
@@ -214,6 +224,7 @@ async function search() {
   setRunning(true);
   let patterns = null;
   let searcher = null;
+  let tuner = null;
   try {
     patterns = new Patterns(texts);
     const expected = 1 / patterns.probability();
@@ -224,11 +235,18 @@ async function search() {
     }
     $("adapter").textContent = `GPU: ${gpu.adapter}`;
     setStatus(`Looking for ${patterns} (about 1 in ${human(expected)} keys)…`);
-    searcher = await Searcher.create(gpu, patterns, randomBase(), options.threads);
+    // A long search tries larger batches and keeps the fastest (vanity-core's tune module).
+    // One tuner for the whole run: after a key, the search starts over with the batch it has.
+    tuner =
+      options.batch === "auto"
+        ? new BatchTuner(options.threads, TARGET_DISPATCH_MS / 1000, options.count * expected)
+        : BatchTuner.fixed(options.threads, options.batch);
+    searcher = await Searcher.create(gpu, patterns, randomBase(), options.threads, tuner.batch);
 
     const progress = new Progress(expected);
     let steps = 1;
     let found = 0;
+    let settled = tuner.settled;
     while (!running.stop) {
       const started = performance.now();
       const key = await searcher.advance(steps);
@@ -245,8 +263,36 @@ async function search() {
         searcher.restart(randomBase());
       }
 
+      const batch = tuner.record(steps, took / 1000);
+      if (batch !== undefined) {
+        const points = searcher.pointsPerRound;
+        // The old buffers go before the new ones are made.
+        searcher.free();
+        searcher = null;
+        try {
+          searcher = await Searcher.create(gpu, patterns, randomBase(), options.threads, batch);
+        } catch (error) {
+          // A device may not manage a larger batch; keep to the fastest one it did.
+          console.warn(`batch ${batch} failed: ${error?.message ?? error}`);
+          const fallback = tuner.failed();
+          searcher = await Searcher.create(gpu, patterns, randomBase(), options.threads, fallback);
+        }
+        // As many keys per dispatch as before, so about as long.
+        steps = Math.max(1, Math.floor((steps * points) / searcher.pointsPerRound));
+      } else {
+        steps = nextSteps(steps, took);
+      }
+      if (!settled && tuner.settled) {
+        settled = true;
+        const batches = tuner.timedBatches;
+        if (batches.length > 1) {
+          const rates = tuner.timedRates;
+          const timed = Array.from(batches, (b, i) => `${b}: ${human(rates[i])} keys/s`);
+          $("adapter").textContent =
+            `GPU: ${gpu.adapter} · batch ${tuner.batch} (timed ${timed.join(", ")})`;
+        }
+      }
       progress.show();
-      steps = nextSteps(steps, took);
     }
     lastRate = progress.rate();
     progress.clear();
@@ -263,6 +309,7 @@ async function search() {
     gpu = null;
   } finally {
     searcher?.free();
+    tuner?.free();
     patterns?.free();
     running = null;
     setRunning(false);
@@ -273,7 +320,8 @@ async function search() {
  * most twofold at a time so one odd measurement does not throw it off. */
 function nextSteps(steps, tookMs) {
   const ratio = TARGET_DISPATCH_MS / Math.max(tookMs, 0.001);
-  const next = Math.floor(steps * Math.min(Math.max(ratio, 0.5), 2));
+  // Rounded, not truncated: truncating would shrink e.g. 2 rounds that took 1% too long to 1.
+  const next = Math.round(steps * Math.min(Math.max(ratio, 0.5), 2));
   return Math.min(Math.max(next, 1), MAX_STEPS);
 }
 
