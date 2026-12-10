@@ -34,19 +34,45 @@ gh attestation verify nostr-vanity-x86_64-unknown-linux-gnu.tar.gz -R tunamaguro
 
 ### 使い方
 
-```sh
-nostr-vanity --prefix zap
-nostr-vanity --pattern prefix:zap,suffix:xyz --pattern contains:sats -n 3
-nostr-vanity --suffix 7 --format hex
+`nostr-vanity --help` の出力です。
+
+```text
+Search for Nostr keys whose npub matches patterns, on the GPU
+
+Usage: nostr-vanity [OPTIONS]
+
+Patterns:
+  -p, --pattern <GROUP>  Conditions that must all hold, as kind:text joined by commas.
+                         The kinds are prefix, suffix and contains. Repeat --pattern to
+                         accept a key that matches any one of the groups
+      --prefix <TEXT>    Same as --pattern prefix:TEXT
+      --suffix <TEXT>    Same as --pattern suffix:TEXT
+      --contains <TEXT>  Same as --pattern contains:TEXT
+
+Options:
+  -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
+  -n, --count <N>        Stop after N keys (default 1)
+      --threads <N>      GPU threads, each walking its own run of keys (default 65536)
+      --batch <N>        Batch size of the GPU search, 1 to 1024. A larger batch takes fewer
+                         operations per key but more GPU memory per thread. Without this
+                         option the search uses 32, and if it is expected to take more than
+                         five minutes, it tries larger batches and keeps the fastest
+      --list-adapters    List the GPUs that wgpu can see, and exit
+  -h, --help             Print this help
+  -V, --version          Print the version
+
+Patterns look at the 58 characters after npub1. They can only use the bech32 characters
+qpzry9x8gf2tvdw0s3jn54khce6mua7l (no 1, b, i or o). Upper case is allowed.
+
+The GPU is picked with wgpu's variables, e.g. WGPU_ADAPTER_NAME=nvidia.
+
+Examples:
+  nostr-vanity --prefix zap
+  nostr-vanity --pattern prefix:zap,suffix:xyz --pattern contains:sats -n 3
+  nostr-vanity --suffix 7 --format hex
 ```
 
-見つかった鍵は stdout に出ます。`--format npub` (既定) なら npub と nsec、`--format hex` なら公開鍵と秘密鍵の hex です。進捗は stderr に出るので、鍵だけをファイルへ保存できます。`-n` で探す鍵の数を指定します (既定は 1)。
-
-バッチサイズ (GPU の 1 スレッドが 1 回の逆元計算をまとめる鍵の数) は、ふつうは 32 で探します。ただし 5 分以上かかりそうな探索では、序盤にバッチサイズを倍にしながら速さを測り、その GPU で一番速かった値に切り替えます。測っている間も探索は続いているので、その時間は無駄になりません。選んだ結果は stderr に `batch 128 (timed ...)` のように出ます。`--batch 32` のように指定すれば、その値に固定されます。
-
-GPU が複数ある環境では、`WGPU_ADAPTER_NAME=nvidia` のように名前の一部で使う GPU を選べます。見えている GPU は `--list-adapters` で一覧できます。WSL2 では GPU ドライバの設定が別に要るので、このリポジトリで `nix develop` に入ってから実行してください (詳しくは [DEVELOPMENT.md](DEVELOPMENT.md#wsl2))。
-
-ほかのオプションは `nostr-vanity --help` で確認できます。
+見つかった鍵は stdout に、進捗は stderr に出ます。WSL2 では GPU ドライバの設定が別に要るので、このリポジトリで `nix develop` に入ってから実行してください (詳しくは [DEVELOPMENT.md](DEVELOPMENT.md#wsl2))。
 
 ## パターンの書き方
 
