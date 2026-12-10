@@ -1376,6 +1376,8 @@ fn fe_suffix_fracs_16(a: Fe) -> vec3<u32> {
 // then applies it to f, g and to d, e (which keep d * a = f and e * a = g mod p), each
 // divided by 2^13: one limb shifted out. For d and e, a multiple of p is added first
 // to make that division exact.
+// While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:
+// a divstep only negates, adds, masks and doubles rows, which does both entries at once.
 //
 // f, g, d and e are signed: limbs 0..18 in [0, 2^13) and a signed limb 19, two limbs to
 // a word like an Fe (limb 19 in the high 16 bits of word 9, as two's complement). All
@@ -1389,14 +1391,12 @@ fn fe_inv(a: Fe) -> Fe {
     var e = Fe(1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
     var zeta = -1i;
     // The divsteps of the first batch, on the low limbs. Each batch below applies its
-    // matrix (u, v; q, r) and works out the next batch's (u2, v2; q2, r2) on the way:
+    // matrix (u, v; q, r) and works out the next batch's (uv2, qr2) on the way:
     // those divsteps only need the new low limbs of f and g, and form a long chain of
     // dependent instructions, which the rest of the update can run alongside. (After
     // the last batch, the next matrix goes unused.)
-    var u = 1i;
-    var v = 0i;
-    var q = 0i;
-    var r = 1i;
+    var uv = 1i;
+    var qr = 0x10000i;
     var fl = i32(f[0] & 0xffffu);
     var gl = i32(g[0] & 0xffffu);
     for (var step = 0u; step < 13u; step++) {
@@ -1405,23 +1405,27 @@ fn fe_inv(a: Fe) -> Fe {
         let c2 = -(gl & 1i);
         // If zeta < 0, (f, u, v) negated.
         let x = (fl ^ c1) - c1;
-        let y = (u ^ c1) - c1;
-        let z = (v ^ c1) - c1;
+        let y = (uv ^ c1) - c1;
         // If g is odd, add them to (g, q, r).
         gl += x & c2;
-        q += y & c2;
-        r += z & c2;
+        qr += y & c2;
         // If both, zeta becomes -zeta - 2 (else zeta - 1), and the new (g, q, r) goes into
         // (f, u, v), which swaps them with the old ones, negated.
         let c3 = c1 & c2;
         zeta = (zeta ^ c3) - 1i;
         fl += gl & c3;
-        u += q & c3;
-        v += r & c3;
+        uv += qr & c3;
         gl >>= 1u;
-        u <<= 1u;
-        v <<= 1u;
+        uv <<= 1u;
     }
+    var u: i32;
+    var v: i32;
+    var q: i32;
+    var r: i32;
+    u = (uv << 16u) >> 16u;
+    v = (uv - u) >> 16u;
+    q = (qr << 16u) >> 16u;
+    r = (qr - q) >> 16u;
     for (var batch = 0u; batch < 46u; batch++) {
         // f, g = (u f + v g, q f + r g) / 2^13, exact by the divsteps. First the low
         // limbs, which the next batch's divsteps start from.
@@ -1438,245 +1442,191 @@ fn fe_inv(a: Fe) -> Fe {
         let ng0 = cg & 8191i;
         cg >>= 13u;
         // The next batch's divsteps.
-        var u2 = 1i;
-        var v2 = 0i;
-        var q2 = 0i;
-        var r2 = 1i;
+        var uv2 = 1i;
+        var qr2 = 0x10000i;
         fl = nf0;
         gl = ng0;
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         {
             let c1 = zeta >> 31u;
             let c2 = -(gl & 1i);
             let x = (fl ^ c1) - c1;
-            let y = (u2 ^ c1) - c1;
-            let z = (v2 ^ c1) - c1;
+            let y = (uv2 ^ c1) - c1;
             gl += x & c2;
-            q2 += y & c2;
-            r2 += z & c2;
+            qr2 += y & c2;
             let c3 = c1 & c2;
             zeta = (zeta ^ c3) - 1i;
             fl += gl & c3;
-            u2 += q2 & c3;
-            v2 += r2 & c3;
+            uv2 += qr2 & c3;
             gl >>= 1u;
-            u2 <<= 1u;
-            v2 <<= 1u;
+            uv2 <<= 1u;
         }
         // d, e = (u d + v e + md p, q d + r e + me p) / 2^13: md and me start with
         // the matrix entries for the operands that are negative, which keeps d and e above
@@ -2030,10 +1980,10 @@ fn fe_inv(a: Fe) -> Fe {
         cg >>= 13u;
         f = Fe(wf0, wf1, wf2, wf3, wf4, wf5, wf6, wf7, wf8, u32(nf18) | (bitcast<u32>(cf) << 16u));
         g = Fe(wg0, wg1, wg2, wg3, wg4, wg5, wg6, wg7, wg8, u32(ng18) | (bitcast<u32>(cg) << 16u));
-        u = u2;
-        v = v2;
-        q = q2;
-        r = r2;
+        u = (uv2 << 16u) >> 16u;
+        v = (uv2 - u) >> 16u;
+        q = (qr2 << 16u) >> 16u;
+        r = (qr2 - q) >> 16u;
     }
     // 1/a = d * f (f = +-1): d, negated if f < 0, plus 2p to make it positive, carried.
     let sf = bitcast<i32>(f[9]) >> 31u;
