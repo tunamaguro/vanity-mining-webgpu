@@ -44,6 +44,19 @@ fn fe_sqr() {
     check_field("fe_sqr", |x, _, p| (x * x) % p);
 }
 
+/// -a - b mod p on canonical values (for a = b = 0 it gives p, which search.wgsl never meets:
+/// no point has x = 0).
+#[test]
+fn u256_neg_sum() {
+    check_field("u256_neg_sum", |x, y, p| {
+        if *x == BigUint::ZERO && *y == BigUint::ZERO {
+            p.clone()
+        } else {
+            (p * 2u8 - x - y) % p
+        }
+    });
+}
+
 #[test]
 fn fe_inv() {
     // 0^(p-2) is 0, which is what the shader returns for 0 as well.

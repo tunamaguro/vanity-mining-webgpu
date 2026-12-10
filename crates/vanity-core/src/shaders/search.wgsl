@@ -94,15 +94,20 @@ fn check(x: Fe, lane: u32, step: u32) {
         return;
     }
     let x1 = fe_mul(x, fe_from_u256(BETA));
-    let x2 = fe_sub(Fe(), fe_add(x, x1));
+    // x and BETA * x are made canonical, and BETA^2 * x = -x - BETA * x is worked out from
+    // those. (Written as a loop over the three, with fe_to_u256 only once, the kernel ran 10%
+    // slower on both GPUs, also for a prefix, which almost never gets here.)
+    let u0 = fe_to_u256(x);
+    let u1 = fe_to_u256(x1);
+    let u2 = u256_neg_sum(u0, u1);
     for (var power = 0u; power < 3u; power++) {
-        var xp = x;
+        var u = u0;
         if power == 1u {
-            xp = x1;
+            u = u1;
         } else if power == 2u {
-            xp = x2;
+            u = u2;
         }
-        let group = matching_group(fe_to_u256(xp));
+        let group = matching_group(u);
         if group != NO_MATCH {
             // Other threads may be recording hits at the same moment. atomicAdd returns the
             // count from before this thread's increment, so every hit gets its own slot.
