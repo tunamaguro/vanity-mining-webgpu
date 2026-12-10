@@ -21,8 +21,9 @@ const NO_MATCH: u32 = u32::MAX;
 #[test]
 fn checksum() {
     let xs = xs();
-    // A suffix needs the checksum, so the matcher brings npub_checksum along.
-    let patterns = Patterns::new(vec!["suffix:q".parse().unwrap()]).unwrap();
+    // A contains that reaches the checksum needs all of it, so the matcher brings
+    // npub_checksum along.
+    let patterns = Patterns::new(vec!["contains:qq".parse().unwrap()]).unwrap();
     let Some(got) = run(&xs, &patterns, "test_npub_checksum") else {
         return;
     };

@@ -14,11 +14,13 @@
 //! up to 6 characters is a single comparison of x's top word. `contains` becomes one set of
 //! comparisons for every place the text fits.
 //!
-//! The checksum is only computed for keys that need it: when some condition looks at it, and
+//! The checksum is only looked at for keys that need it: when some condition looks at it, and
 //! the parts of that condition that only look at x have already matched. bech32's checksum is
 //! linear over GF(2) in the data bits, so it is a constant XORed with one table entry per set
-//! bit of x. Taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words,
-//! which the kernel copies into workgroup memory once.
+//! bit of x. A suffix checks the checksum bits it wants a few at a time, each the parity of x
+//! under a mask, and stops at the first that differs. A contains needs the whole checksum:
+//! taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words, which the
+//! kernel copies into workgroup memory once.
 
 use core::fmt::Write as _;
 
@@ -92,13 +94,17 @@ fn places(condition: &Condition) -> Vec<Vec<Compare>> {
     starts.filter_map(|start| place(start, text)).collect()
 }
 
-/// Whether any condition looks at the checksum, so the kernel needs the checksum table.
-pub fn needs_checksum(patterns: &Patterns) -> bool {
+/// Whether the kernel needs the checksum table: when a condition with more than one place (a
+/// contains) looks at the checksum. A condition with one place (a suffix) checks the checksum
+/// bits it needs one at a time instead (see [`write_checksum_bits`]).
+fn needs_checksum_table(patterns: &Patterns) -> bool {
     patterns
         .groups()
         .iter()
         .flat_map(|group| group.conditions())
-        .flat_map(places)
+        .map(places)
+        .filter(|places| places.len() > 1)
+        .flatten()
         .flatten()
         .any(|compare| compare.word >= X_WORDS)
 }
@@ -115,10 +121,10 @@ pub fn needs_checksum(patterns: &Patterns) -> bool {
 ///   anything from (any condition that can sit away from the start), it is always true
 /// - `fn load_checksum_table(local_index: u32)`: kernels must call it first thing, from
 ///   uniform control flow, with `@builtin(local_invocation_index)` and a workgroup size of
-///   64. If the patterns need the checksum, it copies [`checksum_table`] from the storage
+///   64. If a contains looks at the checksum, it copies [`checksum_table`] from the storage
 ///   buffer at `@group(0) @binding(2)` into workgroup memory.
 pub fn wgsl(patterns: &Patterns) -> String {
-    let checksum = needs_checksum(patterns);
+    let checksum = needs_checksum_table(patterns);
     let mut out = String::new();
     let w = &mut out;
     // The pattern text is checked by Condition::new: only bech32 characters, commas and colons.
@@ -304,12 +310,7 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
         [only] => {
             let (x, checksum) = split(only);
             let _ = writeln!(w, "            holds = {};", all(&x));
-            if !checksum.is_empty() {
-                let _ = writeln!(w, "            if holds {{");
-                write_ensure_checksum(w, "                ");
-                let _ = writeln!(w, "                holds = {};", all(&checksum));
-                let _ = writeln!(w, "            }}");
-            }
+            write_checksum_bits(w, "            ", &checksum);
         }
         many => {
             // First one comparison per place, the one on x with the most bits: about a third of
@@ -376,6 +377,66 @@ fn all(compares: &[Compare]) -> String {
         })
         .collect();
     parts.join(" && ")
+}
+
+/// Checksum bits a check looks at in one step of [`write_checksum_bits`].
+const CHECKSUM_BITS_PER_STEP: usize = 4;
+
+/// Code that leaves `holds` true only if it was and the checksum bits that `compares` (on
+/// words 8 and 9) look at have their values, without the whole checksum.
+///
+/// Each checksum bit is a constant XORed with the parity of some of x's bits, since the
+/// checksum is linear over GF(2): bit j is `parity(x & M_j)` for the mask M_j of x's bits whose
+/// [`bit_contribution`] has bit j. That is 8 ANDs, 7 XORs and a popcount for each bit, against
+/// 64 table lookups for the whole checksum, and the bits are checked a few at a time, stopping
+/// at the first that differs: half of the x get past each bit, so a group of 32 threads is
+/// usually done after two steps.
+fn write_checksum_bits(w: &mut String, indent: &str, compares: &[Compare]) {
+    // (bit of the checksum, value it must have), from the most significant.
+    let mut wanted = Vec::new();
+    for c in compares {
+        for b in (0..32).rev().filter(|b| (c.mask >> b) & 1 == 1) {
+            // s8 holds checksum bits 29..2 in its bits 27..0 (its top 4 bits, the padding, are
+            // never compared), s9 bits 1 and 0 in 31 and 30.
+            let bit = match c.word {
+                8 => b + 2,
+                9 => b - 30,
+                _ => unreachable!("only words 8 and 9 hold the checksum"),
+            };
+            wanted.push((bit, (c.value >> b) & 1));
+        }
+    }
+    let base = checksum_base();
+    for step in wanted.chunks(CHECKSUM_BITS_PER_STEP) {
+        let mut parities = Vec::new();
+        let mut expected = 0u32;
+        for (k, &(bit, value)) in step.iter().enumerate() {
+            // s(7 - w) is x's word w.
+            let terms: Vec<String> = checksum_bit_masks(bit)
+                .iter()
+                .enumerate()
+                .filter(|&(_, &mask)| mask != 0)
+                .map(|(word, mask)| format!("(s{} & {mask:#010x}u)", 7 - word))
+                .collect();
+            let shift = if k == 0 {
+                String::new()
+            } else {
+                format!(" << {k}u")
+            };
+            parities.push(format!(
+                "((countOneBits({}) & 1u){shift})",
+                terms.join(" ^ ")
+            ));
+            expected |= (value ^ ((base >> bit) & 1)) << k;
+        }
+        let _ = writeln!(w, "{indent}if holds {{");
+        let _ = writeln!(
+            w,
+            "{indent}    holds = ({}) == {expected}u;",
+            parities.join(" | ")
+        );
+        let _ = writeln!(w, "{indent}}}");
+    }
 }
 
 fn write_ensure_checksum(w: &mut String, indent: &str) {
@@ -496,6 +557,17 @@ fn bit_contribution(i: usize) -> u32 {
     chk
 }
 
+/// For each of x's 8 words, from the least significant, the bits whose contribution has bit
+/// `bit` of the checksum: that bit is the checksum of x = 0's XORed with the parity of x under
+/// these masks.
+fn checksum_bit_masks(bit: usize) -> [u32; 8] {
+    core::array::from_fn(|word| {
+        (0..32)
+            .filter(|b| (bit_contribution(32 * word + b) >> bit) & 1 == 1)
+            .fold(0, |m, b| m | 1 << b)
+    })
+}
+
 /// The 5-bit value of a bech32 character, which must be in [`ALPHABET`].
 fn char_value(c: u8) -> u32 {
     ALPHABET
@@ -547,6 +619,15 @@ mod tests {
                 chk ^= table[nibble * 16 + ((x[nibble / 8] >> (4 * (nibble % 8))) & 15) as usize];
             }
             assert_eq!(chk, checksum_from_npub(&bytes), "case {case}");
+            // And bit by bit, as the parity of x under checksum_bit_masks.
+            for bit in 0..30 {
+                let masked = checksum_bit_masks(bit)
+                    .iter()
+                    .zip(x)
+                    .fold(0, |acc, (mask, word)| acc ^ (mask & word));
+                let parity = (checksum_base() >> bit) ^ masked.count_ones();
+                assert_eq!(parity & 1, (chk >> bit) & 1, "case {case}, bit {bit}");
+            }
         }
     }
 
