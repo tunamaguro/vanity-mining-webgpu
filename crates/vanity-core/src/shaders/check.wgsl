@@ -12,7 +12,7 @@ fn check(x: Fe, lane: u32, step: u32) {
     let may = (may_match(fe_top_word(x), 1u) & may_match_low(lows.x, SUFFIX_FRAC_WIDTHS.x))
         | (may_match(tops.x, BETA_TOP_WIDTHS.x) & may_match_low(lows.y, SUFFIX_FRAC_WIDTHS.y))
         | (may_match(tops.y, BETA_TOP_WIDTHS.y) & may_match_low(lows.z, SUFFIX_FRAC_WIDTHS.z));
-    if !may {
+    if !may || !has_lane {
         return;
     }
     let x1 = fe_mul(x, fe_from_u256(BETA));
@@ -35,4 +35,12 @@ fn check(x: Fe, lane: u32, step: u32) {
             record_hit(lane, step, power, group);
         }
     }
+}
+
+// check does all its work at once.
+fn flush_checks(local_index: u32, now: bool) {}
+
+// Threads without a lane can leave: there are no barriers here.
+fn leaves_early(has_lane: bool) -> bool {
+    return !has_lane;
 }

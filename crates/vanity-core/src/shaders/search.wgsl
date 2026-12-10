@@ -76,6 +76,9 @@ struct Hits {
     items: array<Hit>,
 }
 
+// Whether this thread has a lane of its own (see search). If not, check must not report.
+var<private> has_lane: bool;
+
 @group(0) @binding(0) var<storage, read_write> points: array<Point>;
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
@@ -94,7 +97,9 @@ fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
 }
 
 // `fn check(x: Fe, lane: u32, step: u32)`, which looks at the keys at x, BETA * x and
-// BETA^2 * x, comes from check.wgsl or check_candidates.wgsl (search.rs picks one).
+// BETA^2 * x, and `fn flush_checks(local_index: u32, now: bool)`, which may finish checks
+// that `check` left for later (only check_queued.wgsl does), come from check.wgsl,
+// check_queued.wgsl or check_candidates.wgsl (search.rs picks one).
 
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
@@ -103,12 +108,16 @@ fn search(
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
-    // Before any thread leaves: it waits for the whole workgroup.
     load_checksum_table(local_index);
-    let lane = id.x;
-    if lane >= arrayLength(&points) {
+    // Threads past the last lane leave, except with check_queued.wgsl, which needs every
+    // thread of the workgroup at its barriers: there they run along on the last lane, but
+    // write nothing and report nothing.
+    let lanes = arrayLength(&points);
+    has_lane = id.x < lanes;
+    if leaves_early(has_lane) {
         return;
     }
+    let lane = min(id.x, lanes - 1u);
 
     // The centre.
     var p = fe_point(points[lane]);
@@ -141,9 +150,11 @@ fn search(
         // in this lane's slot of points (written again at the end of the dispatch), word by
         // word so that only its 10 words are stored and loaded.
         let y = p.y;
-        points[lane].x = U256(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
-        points[lane].y[0] = y[8];
-        points[lane].y[1] = y[9];
+        if has_lane {
+            points[lane].x = U256(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
+            points[lane].y[0] = y[8];
+            points[lane].y[1] = y[9];
+        }
         var inv = fe_inv(acc);
         let back = points[lane].x;
         p.y = Fe(back[0], back[1], back[2], back[3], back[4], back[5], back[6], back[7],
@@ -186,8 +197,13 @@ fn search(
                     step = select(centre + k, centre - k, minus);
                 }
                 check(x, lane, step);
+                // From uniform control flow, after every check, and with now at the last one of
+                // the round.
+                flush_checks(local_index, is_next);
             }
         }
     }
-    points[lane] = canonical_point(p);
+    if has_lane {
+        points[lane] = canonical_point(p);
+    }
 }

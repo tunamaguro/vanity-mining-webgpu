@@ -25,7 +25,15 @@ fn check(x: Fe, lane: u32, step: u32) {
     let powers = select(0u, 1u, may0)
         | select(0u, 2u, may1 && may_match(fine.x, BETA_TOP_FINE_WIDTHS.x))
         | select(0u, 4u, may2 && may_match(fine.y, BETA_TOP_FINE_WIDTHS.y));
-    if powers != 0u {
+    if powers != 0u && has_lane {
         record_hit(lane, step, powers, NO_MATCH);
     }
+}
+
+// check does all its work at once.
+fn flush_checks(local_index: u32, now: bool) {}
+
+// Threads without a lane can leave: there are no barriers here.
+fn leaves_early(has_lane: bool) -> bool {
+    return !has_lane;
 }

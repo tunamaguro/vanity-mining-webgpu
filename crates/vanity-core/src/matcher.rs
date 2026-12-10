@@ -192,41 +192,81 @@ pub fn reports_candidates(patterns: &Patterns) -> bool {
     let mut false_rate = 0.0;
     for group in patterns.groups() {
         // How likely a random x passes may_match for this group, and how likely it matches.
-        let mut may = 1.0;
-        let mut holds = 1.0;
-        let mut decided = false;
-        for condition in group.conditions() {
-            let places = places(condition);
-            holds *= places
-                .iter()
-                .map(|place| chance(place.iter().map(|c| c.mask.count_ones()).sum()))
-                .sum::<f64>()
-                .min(1.0);
-            let firsts: Option<Vec<Compare>> = places
-                .iter()
-                .map(|place| place.iter().find(|compare| compare.word == 0).copied())
-                .collect();
-            // As in write_may_match: a condition rules nothing out if some place does not
-            // touch word 0 or its mask there is not all top bits.
-            if let Some(firsts) = firsts
-                && firsts
-                    .iter()
-                    .all(|c| c.mask.leading_ones() + c.mask.trailing_zeros() == 32)
-            {
-                decided = true;
-                may *= firsts
-                    .iter()
-                    .map(|c| chance(c.mask.count_ones()))
-                    .sum::<f64>()
-                    .min(1.0);
-            }
-        }
-        if !decided {
+        let Some(may) = top_word_chance(group) else {
             return false;
-        }
+        };
+        let holds: f64 = group
+            .conditions()
+            .iter()
+            .map(|condition| {
+                places(condition)
+                    .iter()
+                    .map(|place| chance(place.iter().map(|c| c.mask.count_ones()).sum()))
+                    .sum::<f64>()
+                    .min(1.0)
+            })
+            .product();
         false_rate += (may - holds).max(0.0);
     }
     false_rate <= CANDIDATE_FALSE_RATE
+}
+
+/// How likely a random x passes may_match's test for `group`, or None if the group has no test
+/// (then may_match lets every x through).
+fn top_word_chance(group: &crate::pattern::Group) -> Option<f64> {
+    let mut may = 1.0;
+    let mut decided = false;
+    for condition in group.conditions() {
+        let firsts: Option<Vec<Compare>> = places(condition)
+            .iter()
+            .map(|place| place.iter().find(|compare| compare.word == 0).copied())
+            .collect();
+        // As in write_may_match: a condition rules nothing out if some place does not touch
+        // word 0 or its mask there is not all top bits.
+        if let Some(firsts) = firsts
+            && firsts
+                .iter()
+                .all(|c| c.mask.leading_ones() + c.mask.trailing_zeros() == 32)
+        {
+            decided = true;
+            may *= firsts
+                .iter()
+                .map(|c| chance(c.mask.count_ones()))
+                .sum::<f64>()
+                .min(1.0);
+        }
+    }
+    decided.then_some(may)
+}
+
+/// The most of the x that the filter may let through for [`queues_checks`] to hold.
+const QUEUE_PASS_RATE: f64 = 0.5;
+
+/// Whether the kernel for `patterns`, if [`reports_candidates`] does not hold, should queue the
+/// x that its filter (`may_match` and `may_match_low`) lets through and match them together
+/// (`shaders/check_queued.wgsl`), instead of matching each one where it gets through
+/// (`shaders/check.wgsl`).
+///
+/// Threads that run together wait for each other at the full match, so with check.wgsl it takes
+/// as long as if every x had got through as soon as one of a warp has. Queued, the matches run
+/// on full warps. That pays when the filter lets few x through: for a suffix of 8 characters
+/// (one x in 20), the kernel ran 24 to 40% faster on the RTX 4080 and the UHD 770. When it lets
+/// nearly every x through (a suffix of 7 characters or less, any contains), the queue only costs
+/// time, 8% on the UHD 770.
+pub fn queues_checks(patterns: &Patterns) -> bool {
+    // may_match and may_match_low each let an x through if some group may hold.
+    let groups = patterns.groups();
+    let top = groups
+        .iter()
+        .map(|group| top_word_chance(group).unwrap_or(1.0))
+        .sum::<f64>()
+        .min(1.0);
+    let low = match suffix_frac_bits(patterns) {
+        Some(r) => (groups.len() as f64 * chance(r)).min(1.0),
+        None => 1.0,
+    };
+    // An x stands for three keys.
+    (3.0 * top * low).min(1.0) <= QUEUE_PASS_RATE
 }
 
 /// 2^-bits: how likely `bits` random bits all have given values.
@@ -815,6 +855,33 @@ mod tests {
         assert!(!candidates(&["suffix:zzzzzz"]));
         assert!(!candidates(&["contains:zzzzzzzz"]));
         assert!(!candidates(&["prefix:zzzzzzzz", "contains:zzzz"]));
+    }
+
+    #[test]
+    fn queues_checks_when_the_filter_lets_few_x_through() {
+        let queues = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
+            queues_checks(&Patterns::new(groups).unwrap())
+        };
+        // Suffixes of 8 characters or more: the low bits of x rule most keys out.
+        assert!(queues(&["suffix:zszzzzzz"]));
+        assert!(queues(&["suffix:zzszzzzzz", "suffix:zszzzzzz"]));
+        assert!(queues(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]));
+        // A prefix that comes with more.
+        assert!(queues(&["prefix:zap,suffix:xyz"]));
+        // So many groups that most x get through.
+        let many: Vec<String> = ALPHABET[..12]
+            .iter()
+            .map(|&c| format!("suffix:{}szzzzzz", c as char))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(!queues(&many));
+        // Nothing rules keys out.
+        assert!(!queues(&["suffix:zzzzzz"]));
+        assert!(!queues(&["suffix:szzzzzz"]));
+        assert!(!queues(&["contains:zzzzzzzz"]));
+        assert!(!queues(&["prefix:zzzzzzzz", "contains:zzzz"]));
+        assert!(!queues(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]));
     }
 
     #[test]

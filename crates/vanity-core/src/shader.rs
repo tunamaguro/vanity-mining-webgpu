@@ -19,12 +19,17 @@ pub const FIELD: &str = concat!(
 pub const POINT: &str = include_str!("shaders/point.wgsl");
 
 /// The key search kernel (`search`). Goes after [`U256`], [`FIELD`], [`POINT`] and the
-/// matcher, with one of [`CHECK`] and [`CHECK_CANDIDATES`] after it.
+/// matcher, with one of [`CHECK`], [`CHECK_QUEUED`] and [`CHECK_CANDIDATES`] after it.
 pub const SEARCH: &str = include_str!("shaders/search.wgsl");
 
 /// The search kernel's `check` that matches keys on the GPU, with the matcher from
 /// [`crate::matcher::wgsl`].
 pub const CHECK: &str = include_str!("shaders/check.wgsl");
+
+/// The search kernel's `check` that matches keys on the GPU like [`CHECK`], but queues the keys
+/// that get through the filter and matches them together, with the matcher from
+/// [`crate::matcher::wgsl`]: for patterns where [`crate::matcher::queues_checks`] holds.
+pub const CHECK_QUEUED: &str = include_str!("shaders/check_queued.wgsl");
 
 /// The search kernel's `check` that leaves the matching of candidates to the CPU, with the
 /// matcher from [`crate::matcher::wgsl_candidates`]: for patterns where

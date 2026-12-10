@@ -534,6 +534,8 @@ async fn create_pipeline(
     let constants = format!("const BATCH: u32 = {batch}u;\n");
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
+    } else if matcher::queues_checks(patterns) {
+        (matcher::wgsl(patterns), shader::CHECK_QUEUED)
     } else {
         (matcher::wgsl(patterns), shader::CHECK)
     };
