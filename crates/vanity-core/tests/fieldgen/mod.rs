@@ -335,27 +335,43 @@ fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V]))
         .collect()
 }
 
-/// The 39 column sums of a · a: a_i · a_j and a_j · a_i once, doubled.
+/// The 39 column sums of a · a: a_i · a_j and a_j · a_i once, the sum of those doubled, and
+/// a_i · a_i.
+///
+/// Not with doubled limbs (2 a_i · a_j): through DXC, the UHD 770 ran such an fe_sqr at a third
+/// of the speed of this one, slower than fe_mul.
 fn sqr_columns(b: &mut Body, x: &[V]) -> Vec<V> {
-    b.comment("Doubled limbs, for the products that appear twice (a_i * a_j and a_j * a_i).");
-    let d: Vec<V> = (0..N - 1)
-        .map(|i| b.bind(format!("d{i}"), shl(&x[i], 1)))
-        .collect();
     b.comment("The 39 columns.");
     (0..2 * N - 1)
         .map(|k| {
-            let mut terms = Vec::new();
+            let mut twice = Vec::new();
+            let mut square = None;
             for i in 0..N {
                 let Some(j) = k.checked_sub(i) else { continue };
                 if j < i || j >= N {
                     continue;
                 }
-                terms.push(if i == j {
-                    mul(&x[i], &x[i])
+                if i == j {
+                    square = Some(mul(&x[i], &x[i]));
                 } else {
-                    mul(&d[i], &x[j])
-                });
+                    twice.push(mul(&x[i], &x[j]));
+                }
             }
+            let mut terms = Vec::new();
+            if !twice.is_empty() {
+                let sum = add(&twice);
+                // A lone product needs parentheses before the shift.
+                let sum = if twice.len() == 1 {
+                    V {
+                        e: format!("({})", sum.e),
+                        max: sum.max,
+                    }
+                } else {
+                    sum
+                };
+                terms.push(shl(&sum, 1));
+            }
+            terms.extend(square);
             b.bind(format!("c{k}"), add(&terms))
         })
         .collect()
