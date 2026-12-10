@@ -1,38 +1,40 @@
 # vanity-mining-webgpu
 
-npub に好きな文字列を含む Nostr の鍵を、GPU で探すツールです。ブラウザで動く Web 版と、コマンドライン版 (`nostr-vanity`) があります。
+English | [日本語](README.ja.md)
 
-## Web 版
+A tool that searches on the GPU for Nostr keys whose npub contains text of your choice. It comes as a web version that runs in the browser and a command-line version (`nostr-vanity`).
+
+## Web version
 
 https://tunamaguro.github.io/vanity-mining-webgpu/
 
-WebGPU に対応したブラウザ (最近の Chrome・Edge・Safari など) で開けば、そのまま探索を始められます。鍵はブラウザの中で作られ、外部には送られません。ページを閉じると秘密鍵は残らないので、見つかった鍵は閉じる前に安全な場所へ控えてください。
+Open it in a browser that supports WebGPU (recent Chrome, Edge, Safari and others) and start searching. Keys are made inside the browser and never sent anywhere. The secret key is not kept once the page is closed, so copy any key you find somewhere safe before closing it.
 
-## コマンドライン版
+## Command-line version
 
-### 入手
+### Getting it
 
-ビルド済みのバイナリは [Releases](https://github.com/tunamaguro/vanity-mining-webgpu/releases) にあります。対象は Linux・macOS・Windows の x86_64 と aarch64 です。Linux で動かすには Vulkan ドライバ (Mesa など) が必要です。
+Prebuilt binaries are on the [Releases](https://github.com/tunamaguro/vanity-mining-webgpu/releases) page, for x86_64 and aarch64 on Linux, macOS and Windows. On Linux it needs a Vulkan driver (such as Mesa).
 
-Nix があれば、ダウンロードせずに実行できます。
+With Nix, you can run it without downloading anything:
 
 ```sh
 nix run github:tunamaguro/vanity-mining-webgpu#release -- --prefix zap
 ```
 
-Nix もバイナリも使わない場合は、このリポジトリを clone して `cargo run --release -p vanity-cli -- --prefix zap` のように実行します。
+Without Nix or a binary, clone this repository and run it with `cargo run --release -p vanity-cli -- --prefix zap`.
 
-### ダウンロードしたファイルの確認
+### Verifying a download
 
-Releases の各ファイルには、このリポジトリのリリース用ワークフローでビルドされたことを示す署名付きの来歴 (attestation) が付いています。GitHub CLI で次のように確かめられます。
+Every file on the Releases page has a signed provenance attestation showing that it was built by this repository's release workflow. Check it with the GitHub CLI:
 
 ```sh
 gh attestation verify nostr-vanity-x86_64-unknown-linux-gnu.tar.gz -R tunamaguro/vanity-mining-webgpu
 ```
 
-ファイルが壊れていないかだけを見るなら、同じリリースの `SHA256SUMS` と突き合わせます (`sha256sum -c SHA256SUMS --ignore-missing`)。
+To check only that a file is intact, compare it with the `SHA256SUMS` of the same release (`sha256sum -c SHA256SUMS --ignore-missing`).
 
-### 使い方
+### Usage
 
 ```text
 Search for Nostr keys whose npub matches patterns, on the GPU
@@ -70,22 +72,22 @@ Examples:
   nostr-vanity --suffix 7 --format hex
 ```
 
-見つかった鍵は stdout に、進捗は stderr に出ます
+Found keys go to stdout, progress to stderr.
 
-## パターンの書き方
+## Patterns
 
-パターンは、npub のうち `npub1` より後ろの 58 文字に当てます。使える文字は bech32 の `qpzry9x8gf2tvdw0s3jn54khce6mua7l` だけで、`1`・`b`・`i`・`o` は npub に現れません。大文字は小文字として扱います。
+Patterns are matched against the 58 characters after `npub1`. Only the bech32 characters `qpzry9x8gf2tvdw0s3jn54khce6mua7l` can appear there (no `1`, `b`, `i` or `o`). Upper case is treated as lower case.
 
-1 か所だけ例外があります。`npub1` から数えて 52 文字目は公開鍵の最後のビットとそれに続く 0 のビットから決まるので、必ず `q` か `s` になります。そのため、この位置に別の文字を置くことになる `prefix` や `suffix` は、探索を始める前にエラーにします。
+There is one exception. The 52nd character after `npub1` comes from the last bit of the public key followed by zero bits, so it is always `q` or `s`. A `prefix` or `suffix` that would put any other character there is rejected before the search starts.
 
-条件は AND と OR で組み合わせられます。コマンドラインでは、1 つの `--pattern` の中にカンマ区切りで並べた条件がすべて成り立つ必要があり (AND)、`--pattern` を複数並べると、どれか 1 つに当てはまれば一致です (OR)。`--prefix`・`--suffix`・`--contains` は、条件を 1 つだけ持つ `--pattern` の省略形です。Web 版でも、グループの中が AND、グループ同士が OR という同じ規則です。
+Conditions can be combined with AND and OR. On the command line, all conditions inside one `--pattern`, separated by commas, must hold (AND), and with several `--pattern` options a key matches if it satisfies any one of them (OR). `--prefix`, `--suffix` and `--contains` are shorthands for a `--pattern` with a single condition. The web version follows the same rule: AND within a group, OR between groups.
 
-## 鍵の安全性
+## Key safety
 
-見つかった鍵は、表示する前に CPU で計算し直して、パターンに一致することを確かめています。
+Every key found is computed again on the CPU and checked against the patterns before it is shown.
 
-複数の鍵を探すとき、1 つ見つけるたびに新しい乱数から探し直します。同じ出発点から探し続けたほうが速そうに見えますが、そうして見つかった鍵どうしは近すぎます。同じ出発点 k から見つかる鍵はどれも λ^a·(k + d) の形 (a は 0・1・2 のどれか、λ は secp256k1 の自己準同型に対応する定数) をしていて、2 つの鍵の d の差は 2^85 未満だからです。片方の秘密鍵が漏れると、もう片方は約 3×2^43 回の計算で求まってしまいます。
+When searching for several keys, the search starts over from fresh randomness after each key it finds. Continuing from the same starting point might look faster, but the keys found that way are too close to each other. Every key found from a starting point k has the form λ^a·(k + d) (a is 0, 1 or 2, and λ is the constant that goes with the secp256k1 endomorphism), and the values of d for any two keys differ by less than 2^85. If one of the secret keys leaks, the other can be recovered with about 3×2^43 steps of work.
 
-## 開発
+## Development
 
-ビルド、テスト、リリースの手順は [DEVELOPMENT.md](DEVELOPMENT.md) にあります。
+Build, test and release instructions are in [DEVELOPMENT.md](DEVELOPMENT.md) (Japanese).
