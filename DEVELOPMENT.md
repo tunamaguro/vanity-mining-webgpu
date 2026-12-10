@@ -55,7 +55,13 @@ python3 -m http.server -d crates/vanity-web/www 8000
 
 ## リリース
 
-Actions タブの「Release」ワークフローを「Run workflow」で手動実行すると、各 OS 向けの CLI (`nostr-vanity-<target>.tar.gz` / `.zip`) と Web 版の静的サイト (`nostr-vanity-web.zip` / `.tar.gz`)、`SHA256SUMS` をビルドし、`yyyy.mm.dd.N` (日本時間の日付。同じ日の 2 回目以降は N が 1, 2, … と増える) のタグで GitHub Release を作ります。タグは実行したブランチの最新コミットに付きます。
+Actions タブの「Release」ワークフローを「Run workflow」で手動実行すると、各 OS 向けの CLI (`nostr-vanity-<target>.tar.gz` / `.zip`) と Web 版の静的サイト (`nostr-vanity-web.zip` / `.tar.gz`)、`SHA256SUMS` をビルドし、`yyyy.mm.dd.N` (日本時間の日付。同じ日の 2 回目以降は N が 1, 2, … と増える) のタグで GitHub Release を作ります。実行するブランチは main を選んでください。ほかのブランチで実行すると全ジョブがスキップされます。タグは実行時点の main の最新コミットに付きます。全成果物には署名付きのビルド来歴 (attestation) を付けます。
+
+公開の権限はリポジトリ設定で絞ります。
+
+- Settings > Environments の `release` (初回実行で自動作成されます。先に作っても構いません) で Deployment branches and tags を「Selected branches and tags」にして `main` だけを許可する。必要なら Required reviewers に自分を入れて、公開前に承認を挟む。
+- Settings > Rules > Rulesets でタグ向けのルールセットを作り、対象を `*.*.*.*` にして Restrict updates と Restrict deletions を有効にする (Bypass list は空のまま)。
+- Settings > General の Releases にある Enable release immutability を有効にし、公開後のタグや添付ファイルを差し替えられないようにする。
 
 ## WSL2
 

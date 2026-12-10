@@ -2,7 +2,8 @@ name: Release
 
 # Builds the command-line binaries for each platform and the web front end, then publishes them
 # as a GitHub Release tagged yyyy.mm.dd.N (the date in Japan time; N counts up from 0 for each
-# release made the same day). Run it by hand from the Actions tab ("Run workflow").
+# release made the same day). Run it by hand from the Actions tab ("Run workflow") on main; runs
+# started from any other branch are skipped.
 on:
   workflow_dispatch:
 
@@ -16,6 +17,8 @@ permissions: {}
 jobs:
   cli:
     name: CLI (${{ matrix.target }})
+    # Only reviewed code on main is released.
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -55,7 +58,9 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --release --locked -p vanity-cli --target ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p vanity-cli --target "$TARGET"
 
       - name: Package
         shell: bash
@@ -86,11 +91,10 @@ jobs:
 
   web:
     name: Web
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # For cache-nix-action to purge old caches.
-      actions: write
 
     steps:
       - name: Checkout
@@ -103,17 +107,8 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      # Shares the cache with the Pages workflow, which builds the same package.
-      - name: Restore and save Nix store
-        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-        with:
-          primary-key: nix-pages-${{ hashFiles('**/flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
-          restore-prefixes-first-match: nix-pages-
-          purge: true
-          purge-prefixes: nix-pages-
-          purge-created: 0
-          purge-primary-key: never
-
+      # No Nix store cache here: Nix trusts a restored store without checking signatures, so a
+      # poisoned cache entry would end up in the release. Like the CLI, build from scratch.
       - name: Build
         run: |
           nix build .#web --print-build-logs
@@ -134,23 +129,66 @@ jobs:
   release:
     name: Publish release
     needs: [cli, web]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    # Protection rules for publishing (allowed branches, reviewers) live in this environment's
+    # settings.
+    environment: release
     permissions:
       # To push the tag and create the release.
       contents: write
+      # For the build provenance attestation (Sigstore certificate, attestation storage).
+      id-token: write
+      attestations: write
+      artifact-metadata: write
 
     steps:
-      - name: Download artifacts
+      # Fetch the expected artifacts by name only. Anything else uploaded during the run (for
+      # example by a compromised build dependency) is left out instead of overwriting files.
+      - name: Download CLI artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: cli-*
           path: dist
           merge-multiple: true
+
+      - name: Download web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: dist
+
+      - name: Check the file list
+        working-directory: dist
+        run: |
+          expected="$(printf '%s\n' \
+            nostr-vanity-aarch64-apple-darwin.tar.gz \
+            nostr-vanity-aarch64-pc-windows-msvc.zip \
+            nostr-vanity-aarch64-unknown-linux-gnu.tar.gz \
+            nostr-vanity-web.tar.gz \
+            nostr-vanity-web.zip \
+            nostr-vanity-x86_64-apple-darwin.tar.gz \
+            nostr-vanity-x86_64-pc-windows-msvc.zip \
+            nostr-vanity-x86_64-unknown-linux-gnu.tar.gz)"
+          actual="$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::dist/ does not hold exactly the expected files"
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
 
       - name: Checksums
         working-directory: dist
         run: |
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+
+      # Signed SLSA build provenance for every file in SHA256SUMS. Verify a download with
+      # `gh attestation verify <file> -R <owner>/<repo>`.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
 
       - name: Pick the tag
         id: tag
