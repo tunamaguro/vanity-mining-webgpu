@@ -27,9 +27,9 @@ pub const MASK: u64 = (1 << BITS) - 1;
 const FOLD_LOW: u64 = 16 * 977;
 const FOLD_SHIFT: u32 = 10;
 
-/// Where the carry runs of the multiplication start (see [`carry`]): the 39 column sums, then
-/// the 22 limbs after the first fold.
-const COLUMN_RUNS: [usize; 4] = [0, 10, 20, 30];
+/// Where the carry runs of the multiplication start (see [`carry`]): the high columns 20..38
+/// (counted from column 20), then the 22 limbs after the fold.
+const HIGH_RUNS: [usize; 2] = [0, 10];
 const FOLD_RUNS: [usize; 2] = [0, 11];
 
 /// Words of an Fe: two limbs of up to 16 bits each.
@@ -397,19 +397,28 @@ fn carry(b: &mut Body, c: &[V], starts: &[usize], name: &str) -> Vec<V> {
 
 /// From the 39 column sums to the limbs of the product mod p.
 fn reduce(b: &mut Body, c: &[V]) -> Vec<V> {
-    b.comment("Carry the columns into 13-bit limbs l0..l38, and l39 above them.");
-    let l = carry(b, c, &COLUMN_RUNS, "l");
+    b.comment("Column 19 keeps its low 13 bits; the rest goes up into column 20.");
+    let c19 = b.bind("c19t", c[N - 1].clone());
+    let low19 = b.bind("l19", mask(&c19));
+    let mut high: Vec<V> = c[N..].to_vec();
+    high[0] = b.bind("c20t", add(&[high[0].clone(), shr(&c19, BITS)]));
+    b.comment("Carry columns 20..38 into 13-bit limbs h0..h18 (2^260 and up), and h19 above.");
+    let h = carry(b, &high, &HIGH_RUNS, "h");
 
-    b.comment("Fold l20..l39 in.");
+    b.comment("Fold h0..h19 into the low columns, which are not carried yet.");
     let u: Vec<V> = (0..N + 2)
         .map(|k| {
             let mut terms = Vec::new();
             if k < N {
-                terms.push(l[k].clone());
-                terms.push(mul(&l[N + k], &lit(FOLD_LOW)));
+                terms.push(if k == N - 1 {
+                    low19.clone()
+                } else {
+                    c[k].clone()
+                });
+                terms.push(mul(&h[k], &lit(FOLD_LOW)));
             }
             if k >= 2 {
-                terms.push(shl(&l[N + k - 2], FOLD_SHIFT));
+                terms.push(shl(&h[k - 2], FOLD_SHIFT));
             }
             b.bind(format!("u{k}"), add(&terms))
         })
