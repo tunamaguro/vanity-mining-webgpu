@@ -1359,9 +1359,10 @@ fn fe_top_word(a: Fe) -> u32 {
     return ((a[8] >> 16u) >> 3u) + ((a[9] & 0xffffu) << 10u) + ((a[9] >> 16u) << 23u);
 }
 
-// fe_top_word(fe_mul(a, BETA)) and fe_top_word(BETA^2 * a) (each the top word of the
-// canonical value or 1 below it), without the multiplication: from frac(BETA * a / p)
-// to 58 bits, as the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.
+// The top words of BETA * a and BETA^2 * a: each in lo ..= lo + BETA_TOP_WIDTHS (mod 2^32),
+// for the lo returned, without the multiplication: from frac(BETA * a / p) to 32 bits, as
+// the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.
+const BETA_TOP_WIDTHS = vec2<u32>(63814u, 63818u);
 fn fe_beta_top_words(a: Fe) -> vec2<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1383,16 +1384,9 @@ fn fe_beta_top_words(a: Fe) -> vec2<u32> {
     let a17 = a[8] >> 16u;
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    let c0 = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
-    let c1 = a0 * 3247u + a1 * 4124u + a2 * 2103u + a3 * 1604u + a4 * 3901u + a5 * 2829u + a6 * 423u + a7 * 2460u + a8 * 7689u + a9 * 1492u + a10 * 2426u + a11 * 6297u + a12 * 2946u + a13 * 3675u + a14 * 327u + a15 * 3198u + a16 * 3517u + a17 * 6633u + a18 * 1307u + a19 * 2795u;
-    let c2 = a0 * 4124u + a1 * 2103u + a2 * 1604u + a3 * 3901u + a4 * 2829u + a5 * 423u + a6 * 2460u + a7 * 7689u + a8 * 1492u + a9 * 2426u + a10 * 6297u + a11 * 2946u + a12 * 3675u + a13 * 327u + a14 * 3198u + a15 * 3517u + a16 * 6633u + a17 * 1307u + a18 * 2795u + a19 * 6518u;
-    // BETA * a: the sum plus the bias.
-    let t2 = c2 + 166974u;
-    let t1 = c1 + (t2 >> 13u);
-    // BETA^2 * a: the sum plus a's limbs from bit 198 up, plus 2^26 - 1 to round up.
-    let n2 = c2 + (a15 >> 3u) + (a16 << 10u) + 67108863u;
-    let n1 = c1 + (a17 << 10u) + (n2 >> 13u);
-    return vec2<u32>((c0 + (t1 >> 13u)) - 1u, ~((c0 + (a18 << 10u) + (a19 << 23u) + (n1 >> 13u))));
+    let s = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
+    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);
+    return vec2<u32>(s - 1u, ~(top + s) - 63817u);
 }
 
 // The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the

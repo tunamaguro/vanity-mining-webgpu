@@ -837,211 +837,109 @@ pub fn beta() -> BigUint {
     .unwrap()
 }
 
-/// fe_beta_top_words works on fractions of 58 bits: a top column whose unit is 2^-32 (its sums
-/// wrap mod 2^32, that is, mod 1) and LOW_CHUNKS columns of 13 bits below it.
-const LOW_CHUNKS: usize = 2;
-const LOW_BITS: usize = LOW_CHUNKS * BITS as usize;
-const FRAC_BITS: usize = 32 + LOW_BITS;
-const COLUMNS: usize = 1 + LOW_CHUNKS;
-
 /// What fe_beta_top_words computes, worked out from the limb bounds (see [`fe_beta_top_words`]).
 /// [`BetaTop::estimate`] does the same arithmetic on the CPU, for the tests.
 pub struct BetaTop {
-    /// For each limb k, frac(BETA * 2^(13k) / p) * 2^58 rounded down, by column: its top 32
-    /// bits, then two 13-bit chunks.
-    pub fractions: [[u64; COLUMNS]; N],
-    /// The limbs that reach bit 198 of a, as (limb, column, shift): limb << shift (or
-    /// >> -shift) is its part of a / 2^198 in that column (mod 2^58).
-    pub places: Vec<(usize, usize, i32)>,
-    /// Added to the BETA sum before taking its top bits: the sum of the limb bounds.
-    pub bias: u64,
+    /// For each limb k, frac(BETA * 2^(13k) / p) * 2^32, rounded down.
+    pub fractions: [u64; N],
+    /// The top word of BETA * a is in lo ..= lo + widths[0] (mod 2^32), and that of
+    /// BETA^2 * a in lo ..= lo + widths[1], for the lo that fe_beta_top_words returns.
+    pub widths: [u64; 2],
 }
 
-/// The plan of fe_beta_top_words for limbs within `bounds`, after checking that both estimates
-/// keep to fe_top_word's promise and that no sum but the top column's reaches 2^32.
+/// The plan of fe_beta_top_words for limbs within `bounds`, after checking the parts of the
+/// bounds that are not plain sums.
 pub fn beta_top(bounds: &[u64; N]) -> BetaTop {
     let p = p();
     let beta = beta();
     let bits = BITS as usize;
-    let fractions = std::array::from_fn(|k| {
-        let f = (((&beta << (bits * k)) % &p) << FRAC_BITS) / &p;
-        std::array::from_fn(|j| {
-            let column = if j == 0 {
-                &f >> LOW_BITS
-            } else {
-                (&f >> (bits * (COLUMNS - 1 - j))) & BigUint::from(MASK)
-            };
-            u64::try_from(column).unwrap()
-        })
-    });
-    // a / 2^198 is a / 2^256 with 58 bits after the point.
-    let below = 256 - FRAC_BITS;
-    let mut places = Vec::new();
-    let mut left_out = BigUint::ZERO;
-    for (k, &bound) in bounds.iter().enumerate() {
-        let shift = (bits * k) as i32 - below as i32;
-        if shift < 0 {
-            // What is below bit 198, or below the fraction's last bit after the shift, is left
-            // out: at most the limb's whole value.
-            left_out += BigUint::from(bound) << (bits * k);
-            if bound.checked_shr(-shift as u32).unwrap_or(0) > 0 {
-                places.push((k, COLUMNS - 1, shift));
-            }
-        } else if (shift as usize) < LOW_BITS {
-            let chunk = shift as usize / bits;
-            places.push((k, COLUMNS - 1 - chunk, (shift as usize % bits) as i32));
-        } else if (shift as usize) < FRAC_BITS {
-            // In the top column, whose sums wrap: what is above the fraction goes, as it should.
-            places.push((k, 0, (shift as usize - LOW_BITS) as i32));
-        }
-    }
+    let fractions =
+        std::array::from_fn(|k| u64::try_from((((&beta << (bits * k)) % &p) << 32) / &p).unwrap());
     let one = BigUint::from(1u8);
+    // a / p * 2^32 = a / 2^224 + a * (2^32 + 977) / (2^224 * p): the second part is below 1.
     let max: BigUint = (0..N).map(|k| BigUint::from(bounds[k]) << (bits * k)).sum();
-    // a / p = a / 2^256 + a * (2^32 + 977) / (2^256 * p): the second part is far below 2^-58.
     let c = (&one << 32) + 977u32;
     assert!(
-        (&max * &c) << FRAC_BITS < (&p << 256),
-        "a / p is not a / 2^256 to 58 bits"
+        (&max * &c) << 32 < (&p << 256),
+        "a / p is not a / 2^256 to 32 bits"
     );
-    let low = (left_out + (&one << below) - 1u8) >> below;
-    let low = u64::try_from(low).unwrap() + 1;
-    let bias: u64 = bounds.iter().sum();
-    // The top word comes out right or one too high (taken off at the end) when the estimate is
-    // less than 2^26 (a unit of the top word) above the fraction.
-    assert!(
-        bias + low < (1 << LOW_BITS) - 1,
-        "the estimates can be off by more than a unit of the top word"
-    );
+    // fe_top_word's sum leaves out the limbs below bit 224 and what its shifts drop.
+    let top = 224 / bits;
+    let left_out: BigUint = (0..top)
+        .map(|k| BigUint::from(bounds[k]) << (bits * k))
+        .sum::<BigUint>()
+        + ((&one << (224 - top * bits)) - 1u8) * (&one << (top * bits));
+    let low = u64::try_from((left_out + (&one << 224) - 1u8) >> 224).unwrap() + 1;
+    // What rounding the F_k down leaves out, at most: the sum of bound_k * frac(2^32 f_k) =
+    // e / p, with e the sum of bound_k * (BETA * 2^(13k) * 2^32 mod p).
+    let e: BigUint = (0..N)
+        .map(|k| BigUint::from(bounds[k]) * ((((&beta << (bits * k)) % &p) << 32) % &p))
+        .sum();
+    let floor = u64::try_from(&e / &p).unwrap();
+    let ceil = u64::try_from((&e + &p - 1u8) / &p).unwrap();
     BetaTop {
         fractions,
-        places,
-        bias,
+        widths: [floor + 1, ceil + low + 1],
     }
 }
 
 impl BetaTop {
     /// fe_beta_top_words(a) for the limbs a, computed like the generated WGSL.
     pub fn estimate(&self, a: &[u32; N]) -> [u32; 2] {
-        let mut sum = [0u32; COLUMNS];
-        for (k, &limb) in a.iter().enumerate() {
-            let f = &self.fractions[k];
-            sum[0] = sum[0].wrapping_add(limb.wrapping_mul(f[0] as u32));
-            for j in 1..COLUMNS {
-                sum[j] = sum[j].checked_add(limb * f[j] as u32).unwrap();
-            }
-        }
-        let mut b1 = sum;
-        b1[COLUMNS - 1] += self.bias as u32;
-        let mut b2 = sum;
-        for &(k, j, shift) in &self.places {
-            let part = if shift < 0 {
-                a[k] >> -shift
-            } else {
-                a[k] << shift
-            };
-            b2[j] = if j == 0 {
-                b2[j].wrapping_add(part)
-            } else {
-                b2[j] + part
-            };
-        }
-        b2[COLUMNS - 1] += (1 << LOW_BITS) - 1;
-        [top_word_of(b1).wrapping_sub(1), !top_word_of(b2)]
+        let c0 = a
+            .iter()
+            .zip(&self.fractions)
+            .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)));
+        let top = (a[17] >> 3)
+            .wrapping_add(a[18] << 10)
+            .wrapping_add(a[19] << 23);
+        let w2 = self.widths[1] as u32 - 1;
+        [c0.wrapping_sub(1), (!top.wrapping_add(c0)).wrapping_sub(w2)]
     }
 }
 
-/// The top column after the carries of the columns below it.
-fn top_word_of(mut t: [u32; COLUMNS]) -> u32 {
-    for j in (1..COLUMNS - 1).rev() {
-        t[j] += t[j + 1] >> BITS;
-    }
-    t[0].wrapping_add(t[1] >> BITS)
-}
-
-/// fe_top_word of BETA * a and BETA^2 * a, without the multiplication.
+/// fe_top_word of BETA * a and BETA^2 * a, without the multiplication, as the start of a range
+/// of top words that holds it.
 ///
 /// With r = BETA * a mod p, r / p = frac(BETA * a / p) = frac(sum of a_k * f_k) where
 /// f_k = frac(BETA * 2^(13k) / p) (the whole parts of BETA * 2^(13k) / p times a_k are whole
-/// numbers). With F_k = f_k * 2^58 rounded down, the sum S of a_k * F_k is that fraction
-/// times 2^58 (mod 2^58), less by under the sum of the a_k, so S + bias (the sum of the limb
-/// bounds) is above it by less than 2^26. Its top 32 bits are then floor(2^32 * r / p) or one
-/// more, and the top word of r, floor(r / 2^224) = floor(2^32 * r / p - r * (2^32 + 977) /
-/// (p * 2^224)), is the same or one less: the estimate is S + bias's top 32 bits, minus one.
+/// numbers). With F_k = f_k * 2^32 rounded down, S = the sum of a_k * F_k mod 2^32 (u32
+/// arithmetic wraps, which is mod 1 for the fraction) is below 2^32 r / p by the sum of
+/// a_k * frac(2^32 f_k), at most E = the sum of bound_k * frac(2^32 f_k). The top word of r is
+/// floor(r / 2^224) = floor(2^32 r / p - r * (2^32 + 977) / (p * 2^224)), so it is in
+/// S - 1 ..= S + floor(E).
 ///
-/// BETA^2 * a = -a - BETA * a, so its fraction is frac(-(a / p) - (BETA * a) / p). a / p
-/// to 58 bits is a / 2^256's: a's limbs from bit 198 up, shifted (less by under a small
-/// number, the part below bit 198 and what the shifts drop). So -(S + a's part) is above the
-/// fraction by less than 2^26 too, and the estimate is its top 32 bits rounded up, negated,
-/// minus one: ~(top 32 bits of S + a's part + 2^26 - 1).
+/// BETA^2 * a = -a - BETA * a, so its fraction is frac(-(a / p) - (BETA * a) / p). a / p * 2^32
+/// is fe_top_word's sum A plus less than a small L (the limbs below and what A drops), so
+/// -(A + S) is above 2^32 times the fraction by less than E + L, and the top word is in
+/// -(A + S) - ceil(E) - L - 1 ..= -(A + S).
 ///
-/// S is kept in three columns: the top 32 bits of the F_k times the limbs, wrapping (that is
-/// mod 1, all the fraction needs), and two 13-bit chunks of them, whose sums of 20 products
-/// fit in 32 bits: 60 multiplications in all, where fe_mul has 300.
+/// That is 20 multiply-adds, where fe_mul has 300. The ranges are wide (E is about 2^16 of the
+/// 2^32 top words), which still rules out nearly everything for a long prefix.
 fn fe_beta_top_words(bounds: &[u64; N]) -> String {
     let plan = beta_top(bounds);
     let mut b = Body::default();
     let a = param(&mut b, "a", bounds);
-    let sum: Vec<V> = (0..COLUMNS)
-        .map(|j| {
-            let terms: Vec<V> = (0..N)
-                .filter(|&k| plan.fractions[k][j] != 0)
-                .map(|k| {
-                    let f = plan.fractions[k][j];
-                    let e = if j == 0 {
-                        format!("{f:#x}u")
-                    } else {
-                        format!("{f}u")
-                    };
-                    mul(&a[k], &V { e, max: f })
-                })
-                .collect();
-            if j == 0 {
-                b.bind_wrapping("c0", add(&terms))
-            } else {
-                b.bind(format!("c{j}"), add(&terms))
-            }
-        })
+    let terms: Vec<String> = (0..N)
+        .map(|k| format!("{} * {:#x}u", a[k].e, plan.fractions[k]))
         .collect();
-    let last = COLUMNS - 1;
-    // The carries up to the top column, and the top word.
-    let chain = |b: &mut Body, name: &str, extra: &[Vec<V>]| -> String {
-        let mut carry: Option<V> = None;
-        for j in (1..COLUMNS).rev() {
-            let mut terms = vec![sum[j].clone()];
-            terms.extend(extra[j].iter().cloned());
-            if let Some(c) = &carry {
-                terms.push(shr(c, BITS));
-            }
-            carry = Some(b.bind(format!("{name}{j}"), add(&terms)));
-        }
-        // The top column wraps, so its terms have no bound to add up.
-        let mut terms = vec![sum[0].e.clone()];
-        terms.extend(extra[0].iter().map(|v| v.e.clone()));
-        terms.push(shr(&carry.unwrap(), BITS).e);
-        format!("({})", terms.join(" + "))
-    };
-    b.comment("BETA * a: the sum plus the bias.");
-    let mut extra = vec![Vec::new(); COLUMNS];
-    extra[last].push(lit(plan.bias));
-    let t = chain(&mut b, "t", &extra);
-    b.comment("BETA^2 * a: the sum plus a's limbs from bit 198 up, plus 2^26 - 1 to round up.");
-    let mut extra = vec![Vec::new(); COLUMNS];
-    for &(k, j, shift) in &plan.places {
-        extra[j].push(if shift < 0 {
-            shr(&a[k], (-shift) as u32)
-        } else {
-            shl(&a[k], shift as u32)
-        });
-    }
-    extra[last].push(lit((1 << LOW_BITS) - 1));
-    let n = chain(&mut b, "n", &extra);
-    let _ = writeln!(b.out, "    return vec2<u32>({t} - 1u, ~({n}));");
+    let _ = writeln!(b.out, "    let s = {};", terms.join(" + "));
+    let _ = writeln!(
+        b.out,
+        "    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);"
+    );
+    let _ = writeln!(
+        b.out,
+        "    return vec2<u32>(s - 1u, ~(top + s) - {}u);",
+        plan.widths[1] - 1
+    );
     format!(
-        "// fe_top_word(fe_mul(a, BETA)) and fe_top_word(BETA^2 * a) (each the top word of the\n\
-         // canonical value or 1 below it), without the multiplication: from frac(BETA * a / p)\n\
-         // to 58 bits, as the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.\n\
+        "// The top words of BETA * a and BETA^2 * a: each in lo ..= lo + BETA_TOP_WIDTHS (mod 2^32),\n\
+         // for the lo returned, without the multiplication: from frac(BETA * a / p) to 32 bits, as\n\
+         // the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.\n\
+         const BETA_TOP_WIDTHS = vec2<u32>({}u, {}u);\n\
          fn fe_beta_top_words(a: Fe) -> vec2<u32> {{\n{}}}\n",
-        b.out
+        plan.widths[0], plan.widths[1], b.out
     )
 }
 

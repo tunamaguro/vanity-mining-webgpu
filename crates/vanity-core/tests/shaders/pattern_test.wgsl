@@ -19,7 +19,9 @@ fn test_matching_group(
     out[i] = matching_group(cases[i]);
 }
 
-// Bit 0: may_match(top), bit 1: may_match(top - 1), with top the case's top word: both should
+// may_match on ranges that hold the case's top word: bit 0 for the top word alone, bit 1 for
+// the range from 1 below (fe_top_word's), bit 2 for one wider than fe_beta_top_words's that
+// starts far below, bit 3 for one that starts at 0xffffffff and so wraps through 0. All should
 // be set wherever matching_group finds a group.
 @compute @workgroup_size(64)
 fn test_may_match(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -28,5 +30,7 @@ fn test_may_match(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let top = cases[i][7];
-    out[i] = select(0u, 1u, may_match(top)) | select(0u, 2u, may_match(top - 1u));
+    out[i] = select(0u, 1u, may_match(top, 0u)) | select(0u, 2u, may_match(top - 1u, 1u))
+        | select(0u, 4u, may_match(top - 150000u, 170000u))
+        | select(0u, 8u, may_match(0xffffffffu, top + 1u));
 }

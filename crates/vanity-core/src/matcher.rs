@@ -108,11 +108,11 @@ pub fn needs_checksum(patterns: &Patterns) -> bool {
 /// - `NO_MATCH`
 /// - `fn matching_group(x: U256) -> u32`: the first group that holds for the npub of x (x
 ///   reduced mod p), or `NO_MATCH`
-/// - `fn may_match(top: u32) -> bool`: false only if no group can hold for an x whose top word
-///   (`x[7]`) is `top` or `top + 1`. It only looks at the comparisons on that word,
-///   so a short test rules out almost every key for a prefix of 7 or more characters, without
-///   the work of making x canonical first. For patterns it cannot tell anything from (any
-///   condition that can sit away from the start), it is always true
+/// - `fn may_match(lo: u32, width: u32) -> bool`: false only if no group can hold for an x whose
+///   top word (`x[7]`) is in `lo ..= lo + width` (mod 2^32). It only looks at the comparisons on
+///   that word, so a short test rules out almost every key for a prefix of 7 or more
+///   characters, without the work of making x canonical first. For patterns it cannot tell
+///   anything from (any condition that can sit away from the start), it is always true
 /// - `fn load_checksum_table(local_index: u32)`: kernels must call it first thing, from
 ///   uniform control flow, with `@builtin(local_invocation_index)` and a workgroup size of
 ///   64. If the patterns need the checksum, it copies [`checksum_table`] from the storage
@@ -162,9 +162,11 @@ pub fn wgsl(patterns: &Patterns) -> String {
 }
 
 /// `may_match`: a group may hold if each of its conditions has a place whose comparison on
-/// word 0 (if it has one) holds for one of the two candidates.
+/// word 0 (if it has one) holds somewhere in the range. A comparison on the top bits (all a
+/// prefix makes) holds on the range value ..= value + !mask, and two ranges on the circle meet
+/// when one starts in the other. Any other comparison is taken to hold.
 fn write_may_match(w: &mut String, patterns: &Patterns) {
-    let _ = writeln!(w, "fn may_match(top: u32) -> bool {{");
+    let _ = writeln!(w, "fn may_match(lo: u32, width: u32) -> bool {{");
     let mut groups = Vec::new();
     for group in patterns.groups() {
         let mut tests = Vec::new();
@@ -182,10 +184,17 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
                     let any: Vec<String> = firsts
                         .iter()
                         .map(|c| {
-                            let t = |v: &str| {
-                                format!("({v} & {:#010x}u) == {:#010x}u", c.mask, c.value)
-                            };
-                            format!("{} || {}", t("top"), t("t1"))
+                            if c.mask.leading_ones() + c.mask.trailing_zeros() != 32 {
+                                return "true".to_string();
+                            }
+                            let starts_in_range = format!("{:#010x}u - lo <= width", c.value);
+                            if c.mask == u32::MAX {
+                                return starts_in_range;
+                            }
+                            format!(
+                                "{starts_in_range} || lo - {:#010x}u <= {:#010x}u",
+                                c.value, !c.mask
+                            )
                         })
                         .collect();
                     tests.push(format!("({})", any.join(" || ")));
@@ -199,7 +208,6 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
         }
         groups.push(tests.join(" && "));
     }
-    let _ = writeln!(w, "    let t1 = top + 1u;");
     for group in groups {
         let _ = writeln!(w, "    if {group} {{");
         let _ = writeln!(w, "        return true;");

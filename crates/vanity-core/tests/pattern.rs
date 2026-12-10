@@ -81,7 +81,8 @@ fn conditions() {
 }
 
 /// may_match rules out nearly every key for prefixes long enough to fill the top word, also
-/// when every group has one (the matching cases themselves are checked by every scenario).
+/// when every group has one and on ranges as wide as fe_beta_top_words's (the matching cases
+/// themselves are checked by every scenario).
 #[test]
 fn may_match_rules_out() {
     let cases = cases();
@@ -98,7 +99,7 @@ fn may_match_rules_out() {
         let Some(got) = run(&xs, &patterns, "test_may_match") else {
             return;
         };
-        let passed = got.iter().filter(|&&bits| bits != 0).count();
+        let passed = got.iter().filter(|&&bits| bits & 7 != 0).count();
         assert!(
             passed <= 4,
             "may_match with {patterns} let {passed} cases through"
@@ -145,7 +146,7 @@ fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
     let may = run(&xs, &patterns, "test_may_match").unwrap();
     for (i, (&group, &bits)) in got.iter().zip(&may).enumerate() {
         assert!(
-            group == NO_MATCH || bits == 3,
+            group == NO_MATCH || bits == 15,
             "may_match with {patterns} rules out {NPUB_PREFIX}{} (bits {bits})",
             cases[i].1
         );

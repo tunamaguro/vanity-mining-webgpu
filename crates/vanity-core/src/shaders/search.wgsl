@@ -84,11 +84,12 @@ struct Hits {
 // Checks the keys at x, BETA * x and BETA^2 * x = -x - BETA * x.
 fn check(x: Fe, lane: u32, step: u32) {
     // Making an x canonical takes a full carry, and most keys are ruled out from the top words
-    // before that. fe_beta_top_words gets those of BETA * x and BETA^2 * x without the
-    // multiplication (60 multiply-adds instead of 300), so the other two x are only worked out
-    // when a top word may match. (`|` does not short-circuit, so this is straight-line code.)
+    // before that. fe_beta_top_words gives a range for those of BETA * x and BETA^2 * x without
+    // the multiplication (20 multiply-adds instead of 300), so the other two x are only worked
+    // out when a top word may match. (`|` does not short-circuit, so this is straight-line code.)
     let tops = fe_beta_top_words(x);
-    let may = may_match(fe_top_word(x)) | may_match(tops.x) | may_match(tops.y);
+    let may = may_match(fe_top_word(x), 1u) | may_match(tops.x, BETA_TOP_WIDTHS.x)
+        | may_match(tops.y, BETA_TOP_WIDTHS.y);
     if !may {
         return;
     }

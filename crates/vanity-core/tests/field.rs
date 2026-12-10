@@ -156,8 +156,8 @@ fn limbs_top_word() {
     }
 }
 
-/// fe_beta_top_words(a) gives, for BETA * a and BETA^2 * a, the top word of the canonical value
-/// or 1 below it, like fe_top_word. Checked on the CPU (with the same arithmetic) for the cases
+/// fe_beta_top_words(a) gives, for BETA * a and BETA^2 * a, a range lo ..= lo + BETA_TOP_WIDTHS
+/// that holds the top word of the canonical value. Checked on the CPU (with the same arithmetic) for the cases
 /// of limb_pairs, which include every limb at its bound, 20000 more random limbs, and values
 /// whose BETA multiples sit right at, just below and just above a change of top word, in exact
 /// limbs and with multiples of p added; then the GPU against the CPU.
@@ -199,21 +199,30 @@ fn limbs_beta_top_words() {
             }
         }
     }
-    let mut seen = [[false; 2]; 2];
+    // The lowest and highest place of the top word in each range, to see the cases spread.
+    let mut seen = [[u64::MAX, 0]; 2];
     for x in &cases {
         let estimate = plan.estimate(x);
         for m in 1..3 {
             let canonical = &powers[m] * value(x) % &p;
             let top = limbs::<8>(&canonical)[7];
-            let gap = top.wrapping_sub(estimate[m - 1]) as usize;
+            let gap = u64::from(top.wrapping_sub(estimate[m - 1]));
+            let width = plan.widths[m - 1];
             assert!(
-                gap < 2,
-                "the estimate for BETA^{m} * x is {gap} below for {x:?}"
+                gap <= width,
+                "the top word of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
             );
-            seen[m - 1][gap] = true;
+            seen[m - 1] = [seen[m - 1][0].min(gap), seen[m - 1][1].max(gap)];
         }
     }
-    assert_eq!(seen, [[true; 2]; 2], "the cases should hit both gaps");
+    for (m, [low, high]) in seen.iter().enumerate() {
+        let width = plan.widths[m];
+        assert!(
+            *low < width / 8 && *high > width - width / 8,
+            "the cases should reach both ends of the range for BETA^{}: {low}..={high} of {width}",
+            m + 1
+        );
+    }
     let Some(gpu) = common::gpu() else {
         return;
     };
