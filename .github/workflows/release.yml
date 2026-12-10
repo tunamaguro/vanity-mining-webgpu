@@ -16,7 +16,7 @@ permissions: {}
 
 jobs:
   cli:
-    name: CLI (${{ matrix.target }})
+    name: CLI (${{ matrix.name }})
     # Only reviewed code on main is released.
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
@@ -25,19 +25,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # targets is a comma-separated list of the targets built on that runner.
         include:
           # Ubuntu 22.04 links against an older glibc, so the binary runs on more distributions.
-          - target: x86_64-unknown-linux-gnu
+          - name: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-          - target: aarch64-unknown-linux-gnu
+          - name: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
-          - target: x86_64-apple-darwin
+          # macOS runners are scarce, so one Apple silicon runner builds both macOS targets
+          # (x86_64 is a cross build) instead of waiting for a second macOS runner.
+          - name: apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             os: macos-15
-          - target: aarch64-apple-darwin
-            os: macos-15
-          - target: x86_64-pc-windows-msvc
+          - name: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             os: windows-2025
-          - target: aarch64-pc-windows-msvc
+          - name: aarch64-pc-windows-msvc
+            targets: aarch64-pc-windows-msvc
             os: windows-11-arm
 
     steps:
@@ -46,11 +52,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Reads the channel and components from rust-toolchain.toml and adds the target.
+      # Reads the channel and components from rust-toolchain.toml and adds the targets.
       - name: Install Rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.targets }}
           # Release builds start from scratch rather than from a cache.
           cache: false
           # The action defaults to "-D warnings"; a warning shouldn't stop a release.
@@ -59,33 +65,41 @@ jobs:
       - name: Build
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked -p vanity-cli --target "$TARGET"
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --locked -p vanity-cli --target "$target"
+          done
 
       - name: Package
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
         run: |
-          name="nostr-vanity-$TARGET"
-          mkdir -p "dist/$name"
-          case "$TARGET" in
-            *windows*) exe=nostr-vanity.exe ;;
-            *) exe=nostr-vanity ;;
-          esac
-          cp "target/$TARGET/release/$exe" README.md "dist/$name/"
-          cd dist
-          case "$TARGET" in
-            *windows*) pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'" ;;
-            *) tar -czf "$name.tar.gz" "$name" ;;
-          esac
-          rm -r "$name"
-          ls -l
+          mkdir -p dist
+          for target in ${TARGETS//,/ }; do
+            name="nostr-vanity-$target"
+            mkdir "dist/$name"
+            case "$target" in
+              *windows*) exe=nostr-vanity.exe ;;
+              *) exe=nostr-vanity ;;
+            esac
+            cp "target/$target/release/$exe" README.md "dist/$name/"
+            (
+              cd dist
+              case "$target" in
+                *windows*) pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'" ;;
+                *) tar -czf "$name.tar.gz" "$name" ;;
+              esac
+              rm -r "$name"
+            )
+          done
+          ls -l dist
 
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-${{ matrix.target }}
+          name: cli-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
