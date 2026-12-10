@@ -1253,6 +1253,35 @@ fn fe_beta_top_words(a: Fe) -> vec2<u32> {
     return vec2<u32>(s - 1u, ~(top + s) - 63830u);
 }
 
+// fe_beta_top_words to 48 bits of each fraction: ranges lo ..= lo + BETA_TOP_FINE_WIDTHS.
+const BETA_TOP_FINE_WIDTHS = vec2<u32>(22u, 26u);
+fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {
+    let a0 = a[0] & 0xffffu;
+    let a1 = a[0] >> 16u;
+    let a2 = a[1] & 0xffffu;
+    let a3 = a[1] >> 16u;
+    let a4 = a[2] & 0xffffu;
+    let a5 = a[2] >> 16u;
+    let a6 = a[3] & 0xffffu;
+    let a7 = a[3] >> 16u;
+    let a8 = a[4] & 0xffffu;
+    let a9 = a[4] >> 16u;
+    let a10 = a[5] & 0xffffu;
+    let a11 = a[5] >> 16u;
+    let a12 = a[6] & 0xffffu;
+    let a13 = a[6] >> 16u;
+    let a14 = a[7] & 0xffffu;
+    let a15 = a[7] >> 16u;
+    let a16 = a[8] & 0xffffu;
+    let a17 = a[8] >> 16u;
+    let a18 = a[9] & 0xffffu;
+    let a19 = a[9] >> 16u;
+    let s0 = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
+    let s = s0 + ((a0 * 0x657cu) >> 16u) + ((a1 * 0x80e2u) >> 16u) + ((a2 * 0x41b9u) >> 16u) + ((a3 * 0x3223u) >> 16u) + ((a4 * 0x79eau) >> 16u) + ((a5 * 0x5868u) >> 16u) + ((a6 * 0xd3au) >> 16u) + ((a7 * 0x4ce7u) >> 16u) + ((a8 * 0xf049u) >> 16u) + ((a9 * 0x2ea2u) >> 16u) + ((a10 * 0x4bd6u) >> 16u) + ((a11 * 0xc4cau) >> 16u) + ((a12 * 0x5c13u) >> 16u) + ((a13 * 0x72d8u) >> 16u) + ((a14 * 0xa3bu) >> 16u) + ((a15 * 0x63f3u) >> 16u) + ((a16 * 0x6deeu) >> 16u) + ((a17 * 0xcf49u) >> 16u) + ((a18 * 0x28dau) >> 16u) + ((a19 * 0x575eu) >> 16u);
+    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);
+    return vec2<u32>(s - 1u, ~(top + s) - 25u);
+}
+
 // The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the
 // constant-time form of libsecp256k1's modinv32: 46 batches of 13 divsteps (598 >= 590,
 // enough for any input below 2^256). A batch works out its divsteps on the low limbs of

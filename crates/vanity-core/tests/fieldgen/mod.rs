@@ -876,6 +876,11 @@ pub struct BetaTop {
     /// The top word of BETA * a is in lo ..= lo + widths[0] (mod 2^32), and that of
     /// BETA^2 * a in lo ..= lo + widths[1], for the lo that fe_beta_top_words returns.
     pub widths: [u64; 2],
+    /// For each limb k, the 16 bits of frac(BETA * 2^(13k) / p) after the 32 of `fractions`
+    /// (bits 33 to 48 after the point), which fe_beta_top_words_fine adds.
+    pub fine: [u64; N],
+    /// Like `widths`, for the ranges that fe_beta_top_words_fine returns.
+    pub fine_widths: [u64; 2],
 }
 
 /// The plan of fe_beta_top_words for limbs within `bounds`, after checking the parts of the
@@ -908,9 +913,41 @@ pub fn beta_top(bounds: &[u64; N]) -> BetaTop {
         .sum();
     let floor = u64::try_from(&e / &p).unwrap();
     let ceil = u64::try_from((&e + &p - 1u8) / &p).unwrap();
+
+    // The fine estimate (see fe_beta_top_words_fine) adds the next 32 bits of each fraction,
+    // G_k = frac(2^32 f_k) * 2^32 rounded down, through its top 16 bits H_k alone: the sum of
+    // (a_k * H_k) >> 16. Against the sum of a_k * G_k / 2^32, each term loses less than 1 from
+    // the shift and a_k * (G_k mod 2^16) / 2^32 from the bits of G_k it leaves out, and
+    // rounding G_k down loses a_k * frac(2^64 f_k) / 2^32. With d = 2^32 p, the most all of
+    // that comes to is e_fine / d.
+    let below_64 = |k: usize| (((&beta << (bits * k)) % &p) << 64) % &p;
+    let g = |k: usize| {
+        u64::try_from(((((&beta << (bits * k)) % &p) << 64) / &p) & BigUint::from(u32::MAX))
+            .unwrap()
+    };
+    let fine: [u64; N] = std::array::from_fn(|k| g(k) >> 16);
+    for k in 0..N {
+        assert!(
+            bounds[k] * fine[k] <= u64::from(u32::MAX),
+            "limb {k} times its fine fraction can pass 32 bits"
+        );
+    }
+    let d = &p << 32;
+    let e_fine: BigUint = (0..N)
+        .map(|k| {
+            let bound = BigUint::from(bounds[k]);
+            BigUint::from(0xffffu32 << 16) * &p
+                + &bound * (g(k) & 0xffff) * &p
+                + &bound * below_64(k)
+        })
+        .sum();
+    let fine_floor = u64::try_from(&e_fine / &d).unwrap();
+    let fine_ceil = u64::try_from((&e_fine + &d - 1u8) / &d).unwrap();
     BetaTop {
         fractions,
         widths: [floor + 1, ceil + low + 1],
+        fine,
+        fine_widths: [fine_floor + 1, fine_ceil + low + 1],
     }
 }
 
@@ -926,6 +963,24 @@ impl BetaTop {
             .wrapping_add(a[19] << 23);
         let w2 = self.widths[1] as u32 - 1;
         [c0.wrapping_sub(1), (!top.wrapping_add(c0)).wrapping_sub(w2)]
+    }
+
+    /// fe_beta_top_words_fine(a) for the limbs a, computed like the generated WGSL.
+    pub fn estimate_fine(&self, a: &[u32; N]) -> [u32; 2] {
+        let c0 = a
+            .iter()
+            .zip(&self.fractions)
+            .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)));
+        let c1 = a
+            .iter()
+            .zip(&self.fine)
+            .fold(0u32, |s, (&l, &h)| s.wrapping_add((l * h as u32) >> 16));
+        let s = c0.wrapping_add(c1);
+        let top = (a[17] >> 3)
+            .wrapping_add(a[18] << 10)
+            .wrapping_add(a[19] << 23);
+        let w2 = self.fine_widths[1] as u32 - 1;
+        [s.wrapping_sub(1), (!top.wrapping_add(s)).wrapping_sub(w2)]
     }
 }
 
@@ -971,6 +1026,39 @@ fn fe_beta_top_words(bounds: &[u64; N]) -> String {
          const BETA_TOP_WIDTHS = vec2<u32>({}u, {}u);\n\
          fn fe_beta_top_words(a: Fe) -> vec2<u32> {{\n{}}}\n",
         plan.widths[0], plan.widths[1], b.out
+    )
+}
+
+/// fe_beta_top_words with 16 more bits of each fraction, for ranges of a few dozen top words
+/// instead of 2^16: S also gets the sum of (a_k * H_k) >> 16, with H_k the 16 bits of f_k after
+/// the 32 that F_k has (see [`beta_top`] for what that leaves out). Twice the multiply-adds of
+/// fe_beta_top_words, so search.wgsl only calls it for the rare keys that one lets through.
+fn fe_beta_top_words_fine(bounds: &[u64; N]) -> String {
+    let plan = beta_top(bounds);
+    let mut b = Body::default();
+    let a = param(&mut b, "a", bounds);
+    let terms: Vec<String> = (0..N)
+        .map(|k| format!("{} * {:#x}u", a[k].e, plan.fractions[k]))
+        .collect();
+    let _ = writeln!(b.out, "    let s0 = {};", terms.join(" + "));
+    let terms: Vec<String> = (0..N)
+        .map(|k| format!("((a{k} * {:#x}u) >> 16u)", plan.fine[k]))
+        .collect();
+    let _ = writeln!(b.out, "    let s = s0 + {};", terms.join(" + "));
+    let _ = writeln!(
+        b.out,
+        "    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);"
+    );
+    let _ = writeln!(
+        b.out,
+        "    return vec2<u32>(s - 1u, ~(top + s) - {}u);",
+        plan.fine_widths[1] - 1
+    );
+    format!(
+        "// fe_beta_top_words to 48 bits of each fraction: ranges lo ..= lo + BETA_TOP_FINE_WIDTHS.\n\
+         const BETA_TOP_FINE_WIDTHS = vec2<u32>({}u, {}u);\n\
+         fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {{\n{}}}\n",
+        plan.fine_widths[0], plan.fine_widths[1], b.out
     )
 }
 
@@ -1096,6 +1184,7 @@ pub fn generate() -> String {
         fe_to_u256(&bounds),
         fe_top_word(&bounds),
         fe_beta_top_words(&bounds),
+        fe_beta_top_words_fine(&bounds),
         inv::fe_inv(),
     ];
     for part in parts {

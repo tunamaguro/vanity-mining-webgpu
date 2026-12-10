@@ -9,7 +9,7 @@ use common::{PointWords, be_bytes, check_points, limbs, order, point, point_word
 use k256::ProjectivePoint;
 use num_bigint::BigUint;
 use vanity_core::nip19::{self, ALPHABET};
-use vanity_core::pattern::Patterns;
+use vanity_core::pattern::{NPUB_CHARS, Patterns};
 use vanity_core::search::{Batch, DEFAULT_BATCH, HIT_CAPACITY, Search};
 
 /// Not a multiple of the workgroup size, so the last workgroup has threads without a lane.
@@ -130,29 +130,35 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rou
 }
 
 /// More matches than fit in one dispatch: the rest are counted, and what fits is still right.
+/// One group per possible last character makes every key match, each with a hit of its own;
+/// one per possible first character does too, but the kernel only reports candidates for
+/// prefixes, one hit for the three keys of a point.
 #[test]
 fn too_many_hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    // One group per possible first character, so every key matches.
-    let groups: Vec<String> = ALPHABET
-        .iter()
-        .map(|&c| format!("prefix:{}", c as char))
-        .collect();
-    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-    let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
+    for (kind, place, keys_per_hit) in [("suffix", NPUB_CHARS - 1, 1), ("prefix", 0, 3)] {
+        let groups: Vec<String> = ALPHABET
+            .iter()
+            .map(|&c| format!("{kind}:{}", c as char))
+            .collect();
+        let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+        let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
 
-    let rounds = 4;
-    let batch = advance(&mut search, rounds);
-    assert_eq!(batch.found.len() as u32, HIT_CAPACITY);
-    assert_eq!(
-        batch.dropped,
-        THREADS * rounds * search.keys_per_round() - HIT_CAPACITY
-    );
-    for f in &batch.found {
-        let first = f.npub().as_bytes()[nip19::NPUB_PREFIX.len()];
-        assert_eq!(ALPHABET[f.group], first, "group of {f:?}");
+        let rounds = 4;
+        let batch = advance(&mut search, rounds);
+        let keys = THREADS * rounds * search.keys_per_round();
+        assert_eq!(
+            batch.found.len() as u32,
+            HIT_CAPACITY * keys_per_hit,
+            "{kind}"
+        );
+        assert_eq!(batch.dropped, keys / keys_per_hit - HIT_CAPACITY, "{kind}");
+        for f in &batch.found {
+            let c = f.npub().as_bytes()[nip19::NPUB_PREFIX.len() + place];
+            assert_eq!(ALPHABET[f.group], c, "group of {f:?}");
+        }
     }
 }
 

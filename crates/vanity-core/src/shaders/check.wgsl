@@ -1,0 +1,35 @@
+// The full check of search.wgsl: matches the keys at x, BETA * x and BETA^2 * x = -x - BETA * x
+// against the patterns on the GPU and records the ones that match. Needs search.wgsl and the
+// matcher from matcher::wgsl.
+fn check(x: Fe, lane: u32, step: u32) {
+    // Making an x canonical takes a full carry, and most keys are ruled out from the top words
+    // before that. fe_beta_top_words gives a range for those of BETA * x and BETA^2 * x without
+    // the multiplication (20 multiply-adds instead of 300), so the other two x are only worked
+    // out when a top word may match. (`|` does not short-circuit, so this is straight-line code.)
+    let tops = fe_beta_top_words(x);
+    let may = may_match(fe_top_word(x), 1u) | may_match(tops.x, BETA_TOP_WIDTHS.x)
+        | may_match(tops.y, BETA_TOP_WIDTHS.y);
+    if !may {
+        return;
+    }
+    let x1 = fe_mul(x, fe_from_u256(BETA));
+    // x and BETA * x are made canonical, and BETA^2 * x = -x - BETA * x is worked out from
+    // those. (Written as a loop over the three, with fe_to_u256 only once, the kernel ran 10%
+    // slower on both GPUs, also for a prefix, which almost never gets here. Written out
+    // without the loop, it ran 1 to 6% slower everywhere but on the UHD 770 under DX12.)
+    let u0 = fe_to_u256(x);
+    let u1 = fe_to_u256(x1);
+    let u2 = u256_neg_sum(u0, u1);
+    for (var power = 0u; power < 3u; power++) {
+        var u = u0;
+        if power == 1u {
+            u = u1;
+        } else if power == 2u {
+            u = u2;
+        }
+        let group = matching_group(u);
+        if group != NO_MATCH {
+            record_hit(lane, step, power, group);
+        }
+    }
+}

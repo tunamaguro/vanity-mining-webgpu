@@ -214,8 +214,10 @@ fn limbs_beta_top_words() {
     }
     // The lowest and highest place of the top word in each range, to see the cases spread.
     let mut seen = [[u64::MAX, 0]; 2];
+    let mut seen_fine = [[u64::MAX, 0]; 2];
     for x in &cases {
         let estimate = plan.estimate(x);
+        let fine = plan.estimate_fine(x);
         for m in 1..3 {
             let canonical = &powers[m] * value(x) % &p;
             let top = limbs::<8>(&canonical)[7];
@@ -226,6 +228,13 @@ fn limbs_beta_top_words() {
                 "the top word of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
             );
             seen[m - 1] = [seen[m - 1][0].min(gap), seen[m - 1][1].max(gap)];
+            let gap = u64::from(top.wrapping_sub(fine[m - 1]));
+            let width = plan.fine_widths[m - 1];
+            assert!(
+                gap <= width,
+                "the top word of BETA^{m} * x is {gap} into a fine range of {width} for {x:?}"
+            );
+            seen_fine[m - 1] = [seen_fine[m - 1][0].min(gap), seen_fine[m - 1][1].max(gap)];
         }
     }
     for (m, [low, high]) in seen.iter().enumerate() {
@@ -233,6 +242,17 @@ fn limbs_beta_top_words() {
         assert!(
             *low < width / 8 && *high > width - width / 8,
             "the cases should reach both ends of the range for BETA^{}: {low}..={high} of {width}",
+            m + 1
+        );
+    }
+    // The fine ranges are only a few dozen wide, with slack for 20 roundings that cases do not
+    // all take to one end (and for BETA^2, for the low limbs as well); the cases should still
+    // spread over half of each.
+    for (m, [low, high]) in seen_fine.iter().enumerate() {
+        let width = plan.fine_widths[m];
+        assert!(
+            high - low >= width / 2,
+            "the cases should spread over the fine range for BETA^{}: {low}..={high} of {width}",
             m + 1
         );
     }
@@ -254,6 +274,11 @@ fn limbs_beta_top_words() {
             [got[i * 8], got[i * 8 + 1]],
             plan.estimate(x),
             "fe_beta_top_words for {x:?}"
+        );
+        assert_eq!(
+            [got[i * 8 + 2], got[i * 8 + 3]],
+            plan.estimate_fine(x),
+            "fe_beta_top_words_fine for {x:?}"
         );
     }
 }
