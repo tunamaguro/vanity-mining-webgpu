@@ -51,6 +51,16 @@ fn test_fe_inv(@builtin(global_invocation_id) id: vec3<u32>) {
     store_result(i, fe_to_u256(fe_inv(fe_from_u256(a[i]))));
 }
 
+// u256_neg_sum works on canonical values directly, with no limbs.
+@compute @workgroup_size(64)
+fn test_u256_neg_sum(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&a) {
+        return;
+    }
+    store_result(i, u256_neg_sum(a[i], b[i]));
+}
+
 fn store_result(i: u32, value: U256) {
     for (var j = 0u; j < 8u; j++) {
         out[i * 8u + j] = value[j];

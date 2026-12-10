@@ -74,6 +74,12 @@ fn conditions() {
         format!("suffix:{}", &c(9)[44..]),
         // Longer than 6 characters, so x's part is checked before the checksum.
         format!("suffix:{}", &c(10)[49..]),
+        // Contains of 7 or more characters: no place is all checksum, so every place is ruled
+        // out with one comparison first. In x, across into the checksum, and at both ends.
+        format!("contains:{}", &c(11)[10..19]),
+        format!("contains:{}", &c(12)[45..53]),
+        format!("contains:{}", &c(13)[..7]),
+        format!("contains:{}", &c(14)[51..]),
     ];
     for scenario in scenarios {
         check_scenario(&cases, &[scenario]);
@@ -115,6 +121,13 @@ fn groups() {
     check_scenario(&cases, &["prefix:q,suffix:p", "contains:zz", "prefix:p"]);
     check_scenario(&cases, &["contains:qq,contains:pp", "contains:qq"]);
     check_scenario(&cases, &["suffix:q,prefix:q,contains:z"]);
+    check_scenario(
+        &cases,
+        &[
+            format!("contains:{},prefix:{}", &c(15)[20..28], &c(15)[..1]),
+            format!("contains:{}", &c(16)[30..38]),
+        ],
+    );
     check_scenario(
         &cases,
         &[

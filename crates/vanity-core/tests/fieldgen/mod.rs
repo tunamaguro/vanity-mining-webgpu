@@ -700,22 +700,55 @@ fn fe_from_u256() -> Generated {
 }
 
 /// The canonical value: below p, in 32-bit words.
+///
+/// What limb 19 holds from 2^256 up, h * 2^256, is folded first, as h * (2^32 + 977) into limbs
+/// 0 and 2. One carry up the limbs then leaves a value below 2^256 + 2^248, and the words are
+/// the canonical value unless that carry passed 2^256 or the value is p or more. Both are rare
+/// (the second needs the top word at 0xffffffff), so they are fixed up in a branch that a warp
+/// almost never takes.
 fn fe_to_u256(bounds: &[u64; N]) -> String {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
-    b.comment("Carry all the way up: exact 13-bit limbs l0..l19, and hi above 2^260.");
-    let mut t = x[0].clone();
+    let top_shift = (256 - (N - 1) * BITS as usize) as u32;
+    let top_mask = (1u64 << top_shift) - 1;
+    b.comment("2^256 = 2^32 + 977 (mod p): limb 19's bits from 2^256 up go to limbs 0 and 2.");
+    let h = b.bind("h", shr(&x[N - 1], top_shift));
+    let mut inputs = x.clone();
+    inputs[0] = add(&[x[0].clone(), mul(&h, &lit(977))]);
+    inputs[2] = add(&[x[2].clone(), shl(&h, 32 - 2 * BITS)]);
+    inputs[N - 1] = V {
+        e: format!("({} & {top_mask}u)", x[N - 1].e),
+        max: x[N - 1].max.min(top_mask),
+    };
+    b.comment("Carry all the way up: exact limbs, and hi from 2^256 up.");
+    let mut t = b.bind("t0", inputs[0].clone());
     let mut l = Vec::new();
-    for (k, limb) in x.iter().enumerate() {
+    for (k, limb) in inputs.iter().enumerate() {
         if k > 0 {
             t = b.bind(format!("t{k}"), add(&[shr(&t, BITS), limb.clone()]));
         }
-        l.push(b.bind(format!("l{k}"), mask(&t)));
+        if k + 1 < N {
+            l.push(b.bind(format!("l{k}"), mask(&t)));
+        }
     }
-    let hi = b.bind("hi", shr(&t, BITS));
-    b.comment(
-        "Back to 32-bit words, with the bits from 2^256 up in `top`: the value is\n\
-         words + top * 2^256 = words + top * (2^32 + 977) mod p.",
+    l.push(b.bind(
+        format!("l{}", N - 1),
+        V {
+            e: format!("({} & {top_mask}u)", t.e),
+            max: t.max.min(top_mask),
+        },
+    ));
+    let hi = b.bind("hi", shr(&t, top_shift));
+    // The value after the fold: below 2^256 + 2^248, so with hi = 1 the rest plus 2^32 + 977
+    // is still below p.
+    let one = BigUint::from(1u8);
+    let folded: BigUint = (0..N)
+        .map(|k| BigUint::from(inputs[k].max) << (BITS as usize * k))
+        .sum();
+    assert!(hi.max <= 1, "the carry can pass 2^256 more than once");
+    assert!(
+        folded < (&one << 256) + (&one << 248),
+        "the folded value can reach 2^256 + 2^248"
     );
     for word in 0..8 {
         let mut parts = Vec::new();
@@ -733,33 +766,22 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
         }
         let _ = writeln!(b.out, "    let w{word} = {};", parts.join(" | "));
     }
-    let top_shift = 256 - (N - 1) * BITS as usize;
-    let top = b.bind("top", add(&[shr(&l[N - 1], top_shift as u32), shl(&hi, 4)]));
-    assert!(top.max * 977 < 1 << 32);
     let w = &mut b.out;
-    let _ = writeln!(w, "    var s = mul_accumulate(top, 977u, w0, 0u);");
-    let _ = writeln!(w, "    let x0 = s.x;");
-    let _ = writeln!(w, "    s = add_with_carry(w1, top, s.y);");
-    let _ = writeln!(w, "    let x1 = s.x;");
-    for word in 2..8 {
-        let _ = writeln!(w, "    s = add_with_carry(w{word}, 0u, s.y);");
-        let _ = writeln!(w, "    let x{word} = s.x;");
-    }
-    let _ = writeln!(w, "    var x = U256(x0, x1, x2, x3, x4, x5, x6, x7);");
+    let _ = writeln!(w, "    var x = U256(w0, w1, w2, w3, w4, w5, w6, w7);");
     let _ = writeln!(
         w,
-        "    // A carry out of 2^256 is one more 2^32 + 977; x is small then, so it cannot carry again."
+        "    // Rare: the carry passed 2^256, or x may be p or more (then its top word is all ones)."
     );
-    let _ = writeln!(w, "    if s.y == 1u {{");
-    let _ = writeln!(w, "        x = u256_add(x, C).value;");
-    let _ = writeln!(w, "    }}");
+    let _ = writeln!(w, "    if hi != 0u || w7 == 0xffffffffu {{");
     let _ = writeln!(
         w,
-        "    // x < 2^256 < 2p: take p out once if x >= p, which is when x + 2^32 + 977 carries."
+        "        // Past 2^256, x is small and x + 2^32 + 977 is the value. Otherwise take p out if\n\
+         \x20       // x >= p, which is when x + 2^32 + 977 carries."
     );
-    let _ = writeln!(w, "    let y = u256_add(x, C);");
-    let _ = writeln!(w, "    if y.carry == 1u {{");
-    let _ = writeln!(w, "        return y.value;");
+    let _ = writeln!(w, "        let y = u256_add(x, C);");
+    let _ = writeln!(w, "        if hi != 0u || y.carry == 1u {{");
+    let _ = writeln!(w, "            x = y.value;");
+    let _ = writeln!(w, "        }}");
     let _ = writeln!(w, "    }}");
     let _ = writeln!(w, "    return x;");
     format!(

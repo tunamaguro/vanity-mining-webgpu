@@ -1152,11 +1152,14 @@ fn fe_to_u256(a: Fe) -> U256 {
     let a17 = a[8] >> 16u;
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    // Carry all the way up: exact 13-bit limbs l0..l19, and hi above 2^260.
-    let l0 = a0 & 8191u;
-    let t1 = (a0 >> 13u) + a1;
+    // 2^256 = 2^32 + 977 (mod p): limb 19's bits from 2^256 up go to limbs 0 and 2.
+    let h = a19 >> 9u;
+    // Carry all the way up: exact limbs, and hi from 2^256 up.
+    let t0 = a0 + h * 977u;
+    let l0 = t0 & 8191u;
+    let t1 = (t0 >> 13u) + a1;
     let l1 = t1 & 8191u;
-    let t2 = (t1 >> 13u) + a2;
+    let t2 = (t1 >> 13u) + (a2 + (h << 6u));
     let l2 = t2 & 8191u;
     let t3 = (t2 >> 13u) + a3;
     let l3 = t3 & 8191u;
@@ -1190,11 +1193,9 @@ fn fe_to_u256(a: Fe) -> U256 {
     let l17 = t17 & 8191u;
     let t18 = (t17 >> 13u) + a18;
     let l18 = t18 & 8191u;
-    let t19 = (t18 >> 13u) + a19;
-    let l19 = t19 & 8191u;
-    let hi = t19 >> 13u;
-    // Back to 32-bit words, with the bits from 2^256 up in `top`: the value is
-    // words + top * 2^256 = words + top * (2^32 + 977) mod p.
+    let t19 = (t18 >> 13u) + (a19 & 511u);
+    let l19 = t19 & 511u;
+    let hi = t19 >> 9u;
     let w0 = l0 | (l1 << 13u) | (l2 << 26u);
     let w1 = (l2 >> 6u) | (l3 << 7u) | (l4 << 20u);
     let w2 = (l4 >> 12u) | (l5 << 1u) | (l6 << 14u) | (l7 << 27u);
@@ -1203,32 +1204,15 @@ fn fe_to_u256(a: Fe) -> U256 {
     let w5 = (l12 >> 4u) | (l13 << 9u) | (l14 << 22u);
     let w6 = (l14 >> 10u) | (l15 << 3u) | (l16 << 16u) | (l17 << 29u);
     let w7 = (l17 >> 3u) | (l18 << 10u) | (l19 << 23u);
-    let top = (l19 >> 9u) + (hi << 4u);
-    var s = mul_accumulate(top, 977u, w0, 0u);
-    let x0 = s.x;
-    s = add_with_carry(w1, top, s.y);
-    let x1 = s.x;
-    s = add_with_carry(w2, 0u, s.y);
-    let x2 = s.x;
-    s = add_with_carry(w3, 0u, s.y);
-    let x3 = s.x;
-    s = add_with_carry(w4, 0u, s.y);
-    let x4 = s.x;
-    s = add_with_carry(w5, 0u, s.y);
-    let x5 = s.x;
-    s = add_with_carry(w6, 0u, s.y);
-    let x6 = s.x;
-    s = add_with_carry(w7, 0u, s.y);
-    let x7 = s.x;
-    var x = U256(x0, x1, x2, x3, x4, x5, x6, x7);
-    // A carry out of 2^256 is one more 2^32 + 977; x is small then, so it cannot carry again.
-    if s.y == 1u {
-        x = u256_add(x, C).value;
-    }
-    // x < 2^256 < 2p: take p out once if x >= p, which is when x + 2^32 + 977 carries.
-    let y = u256_add(x, C);
-    if y.carry == 1u {
-        return y.value;
+    var x = U256(w0, w1, w2, w3, w4, w5, w6, w7);
+    // Rare: the carry passed 2^256, or x may be p or more (then its top word is all ones).
+    if hi != 0u || w7 == 0xffffffffu {
+        // Past 2^256, x is small and x + 2^32 + 977 is the value. Otherwise take p out if
+        // x >= p, which is when x + 2^32 + 977 carries.
+        let y = u256_add(x, C);
+        if hi != 0u || y.carry == 1u {
+            x = y.value;
+        }
     }
     return x;
 }

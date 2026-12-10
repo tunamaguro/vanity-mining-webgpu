@@ -18,3 +18,14 @@ const P = U256(
 // c = 2^256 - p = 2^32 + 977: what is left over when one p is taken out of 2^256.
 // As limbs (little-endian, so the low limb comes first): [977, 1, 0, 0, 0, 0, 0, 0].
 const C = U256(0x3d1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u);
+
+// (-a - b) mod p for canonical a and b (below p), on the canonical values: two subtractions
+// with borrow, where fe_add, fe_sub and fe_to_u256 on the limbs take three passes over them.
+// (For a = b = 0 it gives p, not 0; no point has x = 0.)
+fn u256_neg_sum(a: U256, b: U256) -> U256 {
+    // p - a is in (0, p], and p - a - b in (-p, p).
+    let r = u256_sub(u256_sub(P, a).value, b);
+    // Below 0 it came out 2^256 too large: adding p and taking 2^256 away is taking c away.
+    let k = r.carry;
+    return u256_sub(r.value, U256(977u * k, k, 0u, 0u, 0u, 0u, 0u, 0u)).value;
+}
