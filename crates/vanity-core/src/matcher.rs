@@ -236,6 +236,28 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
             }
         }
         many => {
+            // First one comparison per place, the one on x with the most bits: about a third of
+            // the work of all of them. Every place then compares at least half its bits, and
+            // for a text of 9 characters only about one x in 2^20 gets past, so the full
+            // comparisons below almost never run.
+            let gate: Option<Vec<String>> = many
+                .iter()
+                .map(|place| {
+                    place
+                        .iter()
+                        .filter(|compare| compare.word < X_WORDS)
+                        .max_by_key(|compare| compare.mask.count_ones())
+                        .map(|&compare| format!("({})", all(&[compare])))
+                })
+                .collect();
+            // (None if some place is all checksum: the gate could not rule anything out.)
+            if let Some(gate) = &gate {
+                // `|` does not short-circuit, so this is straight-line code.
+                let _ = writeln!(w, "            if !({}) {{", gate.join(" | "));
+                let _ = writeln!(w, "                holds = false;");
+                let _ = writeln!(w, "            }}");
+                let _ = writeln!(w, "            if holds {{");
+            }
             let _ = writeln!(w, "            var found = false;");
             for place in many {
                 let (x, checksum) = split(place);
@@ -249,6 +271,9 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
                 }
             }
             let _ = writeln!(w, "            holds = found;");
+            if gate.is_some() {
+                let _ = writeln!(w, "            }}");
+            }
         }
     }
     let _ = writeln!(w, "        }}");
