@@ -43,29 +43,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install rustup if missing
-        shell: bash
-        run: |
-          if command -v rustup >/dev/null; then exit 0; fi
-          case "$RUNNER_OS" in
-            Windows)
-              host="$(echo "$RUNNER_ARCH" | sed 's/X64/x86_64/; s/ARM64/aarch64/')-pc-windows-msvc"
-              curl -sSfL -o rustup-init.exe "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
-              ./rustup-init.exe -y --default-toolchain none --profile minimal
-              rm rustup-init.exe
-              ;;
-            *)
-              curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
-              ;;
-          esac
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Install toolchain
-        shell: bash
-        # rust-toolchain.toml picks the channel; add the target being built for.
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add ${{ matrix.target }}
+      # Reads the channel and components from rust-toolchain.toml and adds the target.
+      - name: Install Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: ${{ matrix.target }}
+          # Release builds start from scratch rather than from a cache.
+          cache: false
+          # The action defaults to "-D warnings"; a warning shouldn't stop a release.
+          rustflags: ""
 
       - name: Build
         shell: bash
