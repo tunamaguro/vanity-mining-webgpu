@@ -34,8 +34,6 @@ gh attestation verify nostr-vanity-x86_64-unknown-linux-gnu.tar.gz -R tunamaguro
 
 ### 使い方
 
-`nostr-vanity --help` の出力です。
-
 ```text
 Search for Nostr keys whose npub matches patterns, on the GPU
 
@@ -72,7 +70,7 @@ Examples:
   nostr-vanity --suffix 7 --format hex
 ```
 
-見つかった鍵は stdout に、進捗は stderr に出ます。WSL2 では GPU ドライバの設定が別に要るので、このリポジトリで `nix develop` に入ってから実行してください。
+見つかった鍵は stdout に、進捗は stderr に出ます
 
 ## パターンの書き方
 
