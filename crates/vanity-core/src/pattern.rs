@@ -16,9 +16,6 @@ use crate::nip19::{ALPHABET, NPUB_PREFIX};
 /// How many characters a condition can see: everything after `npub1`.
 pub const NPUB_CHARS: usize = 58;
 
-/// u32 words per condition in the layout of `Condition` in `shaders/pattern.wgsl`.
-pub const CONDITION_WORDS: usize = 3 + NPUB_CHARS;
-
 /// The one character position after `npub1` that is not free: the 52nd holds x's lowest bit
 /// followed by four zero bits, so it is always `q` (0) or `s` (16).
 const LAST_DATA_CHAR: usize = 51;
@@ -35,15 +32,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The value of `KIND_*` in `shaders/pattern.wgsl`.
-    fn code(self) -> u32 {
-        match self {
-            Self::Prefix => 0,
-            Self::Suffix => 1,
-            Self::Contains => 2,
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Prefix => "prefix",
@@ -258,25 +246,6 @@ impl Patterns {
             .expect("an npub starts with npub1");
         self.0.iter().position(|group| group.matches(chars))
     }
-
-    /// Every condition in the layout of `Condition` in `shaders/pattern.wgsl`, group by group:
-    /// group index, kind, length, then the characters as 5-bit values, padded with zeros to 58.
-    pub fn to_gpu_words(&self) -> Vec<u32> {
-        let mut words = Vec::new();
-        for (group, conditions) in self.0.iter().enumerate() {
-            for condition in conditions.conditions() {
-                let start = words.len();
-                words.extend([
-                    group as u32,
-                    condition.kind.code(),
-                    condition.text.len() as u32,
-                ]);
-                words.extend(condition.text.bytes().map(char_value));
-                words.resize(start + CONDITION_WORDS, 0);
-            }
-        }
-        words
-    }
 }
 
 impl fmt::Display for Patterns {
@@ -290,14 +259,6 @@ impl fmt::Display for Patterns {
         }
         Ok(())
     }
-}
-
-/// The 5-bit value of a bech32 character, which must be in [`ALPHABET`].
-fn char_value(c: u8) -> u32 {
-    ALPHABET
-        .iter()
-        .position(|&a| a == c)
-        .expect("checked by Condition::new") as u32
 }
 
 #[track_caller]
@@ -392,20 +353,5 @@ mod tests {
         assert_eq!(patterns.matching_group(&npub("qqx")), Some(1));
         assert_eq!(patterns.matching_group(&npub("qqzz")), Some(0));
         assert_eq!(patterns.matching_group(&npub("pqzz")), None);
-    }
-
-    #[test]
-    fn gpu_layout() {
-        let patterns =
-            Patterns::new(vec![group("prefix:qp"), group("suffix:l,contains:z")]).unwrap();
-        let words = patterns.to_gpu_words();
-        assert_eq!(words.len(), 3 * CONDITION_WORDS);
-        assert_eq!(words[..5], [0, 0, 2, 0, 1]);
-        assert_eq!(words[CONDITION_WORDS..CONDITION_WORDS + 4], [1, 1, 1, 31]);
-        assert_eq!(
-            words[2 * CONDITION_WORDS..2 * CONDITION_WORDS + 4],
-            [1, 2, 1, 2]
-        );
-        assert!(words[5..CONDITION_WORDS].iter().all(|&w| w == 0));
     }
 }

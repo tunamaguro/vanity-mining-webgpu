@@ -2,20 +2,34 @@
 //!
 //! Keys are walked in lanes. With a random base key k, thread i owns the lane
 //! k + i·2^64, k + i·2^64 + 1, k + i·2^64 + 2, ... One key further along a lane is one G further
-//! along its public keys, so the GPU steps with a single point addition instead of computing
-//! k·G for every key. Lanes are 2^64 keys apart, so they never run into each other.
+//! along its public keys, so the GPU steps with point additions instead of computing k·G for
+//! every key. Lanes are 2^64 keys apart, so they never run into each other.
+//!
+//! A lane moves on in rounds of 2·batch − 1 keys around a centre c: from the centre's point C, a
+//! round computes C ± j·G for j = 1..batch − 1 and the next centre from a table of j·G, and
+//! shares one field inversion between all `batch` denominators (Montgomery's trick; C + jG and
+//! C − jG share theirs, see `shaders/search.wgsl`). A bigger batch costs less per key but needs
+//! `40 · batch` bytes of private memory per thread; which batch is fastest depends on the device
+//! (see [`tune`](crate::tune)).
+//!
+//! Each point also stands for two more keys: secp256k1's endomorphism λ·(x, y) = (β·x, y) means
+//! that λ·k and λ²·k have the public keys at β·x and β²·x, and the npub only depends on x. So
+//! the GPU checks three keys per point for one more multiplication, and a match may be
+//! λ or λ² times a lane's key ([`Found::power`]).
 //!
 //! The CPU computes each lane's first public key once, with k256. After that the points live on
 //! the GPU, and every [`Search::advance`] moves all lanes on by the same number of keys, so a
-//! lane's key is always [`Search::secret_key`]`(lane, position)`.
+//! lane's key is always [`Search::secret_key`]`(lane, position, 0)`.
 //!
-//! Keys from one base are close to each other: any two differ by less than 2^85, so someone who
-//! learns one of them could find the other with about 2^43 steps of work. Hand out at most one
+//! Keys from one base are close to each other: any two are λ^a·(k + d1) and λ^b·(k + d2) with
+//! |d1 − d2| < 2^85, so someone who learns one of them could find the other with about
+//! 3·2^43 steps of work. Hand out at most one
 //! key per base, and start over with `Search::reseed` (or [`Search::restart`] with a fresh
 //! random base) before looking for the next one.
 //!
-//! On the way, the GPU checks every key's npub against the [`Patterns`]. It only reports where
-//! a match was (lane, step and pattern group). The CPU rebuilds the secret key from that,
+//! On the way, the GPU checks every key's npub against the [`Patterns`], with code generated for
+//! them by [`matcher`]. It only reports where
+//! a match was (lane, step, power of λ and pattern group). The CPU rebuilds the secret key from that,
 //! computes the public key again with k256 and checks the patterns itself before handing the
 //! key out as a [`Found`].
 
@@ -33,6 +47,7 @@ use wgpu::util::DeviceExt;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::gpu::Gpu;
+use crate::matcher;
 use crate::nip19;
 use crate::pattern::Patterns;
 use crate::shader;
@@ -44,12 +59,27 @@ pub const WORKGROUP_SIZE: u32 = 64;
 /// 128 MiB that every device can bind as one storage buffer.
 pub const MAX_THREADS: u32 = 1 << 21;
 
+/// Field inversions shared per lane and round when the caller does not choose: see
+/// [`Search::with_batch`]. Small enough for devices with little memory; the fastest batch
+/// depends on the device, and [`tune`](crate::tune) looks for it during long searches.
+pub const DEFAULT_BATCH: u32 = 32;
+
+/// The largest batch [`Search::with_batch`] accepts.
+pub const MAX_BATCH: u32 = 1024;
+
 /// The most matches one [`Search::advance`] can report. More than that are counted in
 /// [`Batch::dropped`] but lost.
-pub const HIT_CAPACITY: u32 = 1024;
+pub const HIT_CAPACITY: u32 = 4096;
 
-/// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, group.
-const HIT_WORDS: usize = 3;
+/// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, power, group.
+const HIT_WORDS: usize = 4;
+
+/// λ, the cube root of 1 mod n that goes with `BETA` in `shaders/point.wgsl`:
+/// λ·(x, y) = (β·x, y). Big-endian.
+const LAMBDA: [u8; 32] = [
+    0x53, 0x63, 0xad, 0x4c, 0xc0, 0x5c, 0x30, 0xe0, 0xa5, 0x26, 0x1c, 0x02, 0x88, 0x12, 0x64, 0x5a,
+    0x12, 0x2e, 0x22, 0xea, 0x20, 0x81, 0x66, 0x78, 0xdf, 0x02, 0x96, 0x7c, 0x1b, 0x23, 0xbd, 0x72,
+];
 
 /// A point as the shader stores it: the 8 little-endian u32 limbs of x, then those of y.
 pub type PointWords = [u32; 16];
@@ -61,6 +91,10 @@ pub struct Found {
     pub lane: u32,
     /// How many keys into the lane it was, counted from the start of the search.
     pub step: u64,
+    /// The key is λ^power times that key of the lane (0, 1 or 2): the GPU checks the keys k,
+    /// λ·k and λ²·k of every point it computes, since their public keys share y and have
+    /// x, β·x and β²·x.
+    pub power: u8,
     /// The index of the first pattern group it satisfies.
     pub group: usize,
     /// The secret key as 32 big-endian bytes.
@@ -85,6 +119,7 @@ impl fmt::Debug for Found {
         f.debug_struct("Found")
             .field("lane", &self.lane)
             .field("step", &self.step)
+            .field("power", &self.power)
             .field("group", &self.group)
             .field("npub", &self.npub())
             .finish_non_exhaustive()
@@ -111,9 +146,12 @@ pub struct Search {
     params: wgpu::Buffer,
     hits: wgpu::Buffer,
     hits_readback: wgpu::Buffer,
+    checksum_table: wgpu::Buffer,
+    table: wgpu::Buffer,
     patterns: Patterns,
     base: Scalar,
     threads: u32,
+    batch: u32,
     position: u64,
 }
 
@@ -126,8 +164,23 @@ impl Search {
     /// If the operating system cannot provide random numbers, and as [`Search::new`].
     #[cfg(feature = "os-rng")]
     pub async fn random(gpu: &Gpu, patterns: Patterns, threads: u32) -> Result<Self> {
+        Self::random_with_batch(gpu, patterns, threads, DEFAULT_BATCH).await
+    }
+
+    /// Like [`Search::random`], with `batch` as in [`Search::with_batch`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Search::random`] and [`Search::with_batch`].
+    #[cfg(feature = "os-rng")]
+    pub async fn random_with_batch(
+        gpu: &Gpu,
+        patterns: Patterns,
+        threads: u32,
+        batch: u32,
+    ) -> Result<Self> {
         let base = NonZeroScalar::generate();
-        Self::new(gpu, patterns, *base.as_ref(), threads).await
+        Self::with_batch(gpu, patterns, *base.as_ref(), threads, batch).await
     }
 
     /// A search for `patterns` over `threads` lanes, from the base key `base`.
@@ -137,15 +190,37 @@ impl Search {
     /// If `threads` is 0 or above [`MAX_THREADS`], or if a lane would start at key 0 (mod n),
     /// whose public key is the point at infinity. A random base never does that in practice.
     pub async fn new(gpu: &Gpu, patterns: Patterns, base: Scalar, threads: u32) -> Result<Self> {
+        Self::with_batch(gpu, patterns, base, threads, DEFAULT_BATCH).await
+    }
+
+    /// Like [`Search::new`], with `batch` field inversions shared per lane and round, which
+    /// makes 2·batch − 1 keys per round. Each thread keeps `batch` field elements (40 bytes
+    /// each) in private memory, so devices with little memory want a small batch; 1 works
+    /// everywhere but pays a whole inversion for every key.
+    ///
+    /// # Panics
+    ///
+    /// As [`Search::new`], and if `batch` is 0 or above [`MAX_BATCH`].
+    pub async fn with_batch(
+        gpu: &Gpu,
+        patterns: Patterns,
+        base: Scalar,
+        threads: u32,
+        batch: u32,
+    ) -> Result<Self> {
         assert!(
             (1..=MAX_THREADS).contains(&threads),
             "a search needs 1 to {MAX_THREADS} lanes, not {threads}"
+        );
+        assert!(
+            (1..=MAX_BATCH).contains(&batch),
+            "a batch must be 1 to {MAX_BATCH} keys, not {batch}"
         );
         let Gpu { device, queue, .. } = gpu;
 
         let points = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("points"),
-            contents: &to_bytes(start_points(&base, threads).as_flattened()),
+            contents: &to_bytes(start_points(&centre(base, batch), threads).as_flattened()),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -156,9 +231,20 @@ impl Search {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let conditions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("conditions"),
-            contents: &to_bytes(&patterns.to_gpu_words()),
+        let checksum_table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("checksum table"),
+            contents: &to_bytes(&matcher::checksum_table()),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("table"),
+            contents: &to_bytes(
+                table_points(batch)
+                    .iter()
+                    .flat_map(fe_point_words)
+                    .collect::<Vec<u32>>()
+                    .as_slice(),
+            ),
             usage: wgpu::BufferUsages::STORAGE,
         });
         // The count, then HIT_CAPACITY hits.
@@ -196,9 +282,10 @@ impl Search {
                 layout_entry(1, wgpu::BufferBindingType::Uniform),
                 layout_entry(2, storage(true)),
                 layout_entry(3, storage(false)),
+                layout_entry(4, storage(true)),
             ],
         });
-        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &conditions, &hits]
+        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &checksum_table, &hits, &table]
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -211,7 +298,7 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout).await?;
+        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -222,9 +309,12 @@ impl Search {
             params,
             hits,
             hits_readback,
+            checksum_table,
+            table,
             patterns,
             base,
             threads,
+            batch,
             position: 0,
         })
     }
@@ -239,13 +329,56 @@ impl Search {
         self.position
     }
 
+    /// The bytes of GPU memory this search's buffers take.
+    pub fn buffer_bytes(&self) -> u64 {
+        [
+            &self.points,
+            &self.params,
+            &self.checksum_table,
+            &self.table,
+            &self.hits,
+            &self.hits_readback,
+        ]
+        .iter()
+        .map(|buffer| buffer.size())
+        .sum()
+    }
+
+    /// Field elements per thread that share one inversion.
+    pub fn batch(&self) -> u32 {
+        self.batch
+    }
+
+    /// Keys per lane and round: 2·batch − 1 points, and each point is 3 keys (λ^0, λ^1 and λ^2
+    /// times its key).
+    pub fn keys_per_round(&self) -> u32 {
+        3 * self.points_per_round()
+    }
+
+    /// Points per lane and round, 2·batch − 1: how far a lane moves on in a round.
+    pub fn points_per_round(&self) -> u32 {
+        2 * self.batch - 1
+    }
+
+    /// How many keys one [`Search::advance`]`(rounds)` checks against the patterns.
+    pub fn keys_per_advance(&self, rounds: u32) -> u64 {
+        u64::from(self.threads) * u64::from(rounds) * u64::from(self.keys_per_round())
+    }
+
     pub fn patterns(&self) -> &Patterns {
         &self.patterns
     }
 
-    /// The secret key of lane `thread` after `step` keys: k + thread·2^64 + step (mod n).
-    pub fn secret_key(&self, thread: u32, step: u64) -> Scalar {
-        self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step))
+    /// The secret key of lane `thread` after `step` keys, times λ^power:
+    /// λ^power · (k + thread·2^64 + step) (mod n).
+    ///
+    /// # Panics
+    ///
+    /// If `power` is above 2.
+    pub fn secret_key(&self, thread: u32, step: u64, power: u8) -> Scalar {
+        assert!(power < 3, "λ has order 3, so powers are 0, 1 or 2");
+        let key = self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step));
+        (0..power).fold(key, |key, _| key * lambda())
     }
 
     /// Starts over from a fresh random base key, keeping the patterns and the pipeline. See the
@@ -266,23 +399,30 @@ impl Search {
     ///
     /// As [`Search::new`], if a lane would start at key 0.
     pub fn restart(&mut self, base: Scalar) {
-        let starts = start_points(&base, self.threads);
+        let starts = start_points(&centre(base, self.batch), self.threads);
         self.queue
             .write_buffer(&self.points, 0, &to_bytes(starts.as_flattened()));
         self.base = base;
         self.position = 0;
     }
 
-    /// Moves every lane on by `steps` keys, waits for the GPU, and returns the keys on the way
-    /// that matched, after checking each of them on the CPU.
+    /// Moves every lane on by `rounds` rounds of [`Search::points_per_round`] keys, checking
+    /// [`Search::keys_per_round`] keys per lane and round. Waits for the GPU, and returns the
+    /// keys on the way that matched, after checking each of them on the CPU.
     ///
-    /// The time this takes grows with `threads × steps`. Keep it well under a second or two:
-    /// operating systems reset a GPU that stays busy for too long.
-    pub async fn advance(&mut self, steps: u32) -> Result<Batch> {
+    /// The time this takes grows with [`Search::keys_per_advance`]. Keep it well under a second
+    /// or two: operating systems reset a GPU that stays busy for too long.
+    ///
+    /// # Panics
+    ///
+    /// If one lane would move on by 2^32 keys or more in this call.
+    pub async fn advance(&mut self, rounds: u32) -> Result<Batch> {
         let start = self.position;
+        let steps = u32::try_from(u64::from(rounds) * u64::from(self.points_per_round()))
+            .expect("fewer than 2^32 keys per lane in one dispatch");
         // Queued writes land before the next submit, so the dispatch sees both.
         self.queue
-            .write_buffer(&self.params, 0, &steps.to_le_bytes());
+            .write_buffer(&self.params, 0, &to_bytes(&[rounds, self.batch]));
         self.queue.write_buffer(&self.hits, 0, &0u32.to_le_bytes());
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -300,32 +440,36 @@ impl Search {
         let count = words[0];
         let stored = count.min(HIT_CAPACITY);
         let mut found = Vec::with_capacity(stored as usize);
-        for &[lane, step, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize] {
-            found.push(self.check(lane, start + u64::from(step), group as usize)?);
+        for &[lane, step, power, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize]
+        {
+            found.push(self.check(lane, start + u64::from(step), power, group as usize)?);
         }
-        found.sort_by_key(|key| (key.lane, key.step));
+        found.sort_by_key(|key| (key.lane, key.step, key.power));
         Ok(Batch {
             found,
             dropped: count - stored,
         })
     }
 
-    /// Every lane's current public key, as the shader stores it. Mostly for tests.
+    /// Every lane's next centre, the public key of [`Search::secret_key`]`(lane, position +
+    /// batch − 1, 0)`, as the shader stores it. Mostly for tests.
     pub async fn read_points(&self) -> Result<Vec<PointWords>> {
         let words = read_buffer(&self.device, &self.queue, &self.points).await?;
         Ok(words.as_chunks::<16>().0.to_vec())
     }
 
     /// Turns a hit from the GPU into a key, after checking that its npub really matches.
-    fn check(&self, lane: u32, step: u64, group: usize) -> Result<Found> {
+    fn check(&self, lane: u32, step: u64, power: u32, group: usize) -> Result<Found> {
         let mismatch = |why: String| {
-            Err(Error::new(ErrorKind::GpuMismatch)
-                .with_note(format!("lane {lane}, step {step}, group {group}: {why}")))
+            Err(Error::new(ErrorKind::GpuMismatch).with_note(format!(
+                "lane {lane}, step {step}, power {power}, group {group}: {why}"
+            )))
         };
-        if lane >= self.threads || step >= self.position {
+        if lane >= self.threads || step >= self.position || power > 2 {
             return mismatch("there is no such key in this search".to_string());
         }
-        let secret_key = self.secret_key(lane, step);
+        let power = power as u8;
+        let secret_key = self.secret_key(lane, step, power);
         let point = ProjectivePoint::mul_by_generator(&secret_key).to_affine();
         let Some((public_key, _)) = coordinates(&point) else {
             return mismatch("the key's public key is the point at infinity".to_string());
@@ -338,6 +482,7 @@ impl Search {
         Ok(Found {
             lane,
             step,
+            power,
             group,
             secret_key: secret_key.to_repr().into(),
             public_key,
@@ -348,13 +493,17 @@ impl Search {
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
+    patterns: &Patterns,
+    batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
+    let constants = format!("const BATCH: u32 = {batch}u;\n");
+    let matcher = matcher::wgsl(patterns);
     let source = [
+        constants.as_str(),
         shader::U256,
         shader::FIELD,
         shader::POINT,
-        shader::NPUB,
-        shader::PATTERN,
+        matcher.as_str(),
         shader::SEARCH,
     ]
     .join("\n");
@@ -473,6 +622,36 @@ fn start_points(base: &Scalar, threads: u32) -> Vec<PointWords> {
         .collect()
 }
 
+/// λ as a scalar.
+fn lambda() -> Scalar {
+    Scalar::from_repr(LAMBDA.into()).expect("λ is below n")
+}
+
+/// The key of lane 0's first centre: the middle of its first round.
+fn centre(base: Scalar, batch: u32) -> Scalar {
+    base + Scalar::from(u64::from(batch - 1))
+}
+
+/// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for
+/// j = 1..batch − 1.
+fn table_points(batch: u32) -> Vec<PointWords> {
+    let mut projective = Vec::with_capacity(batch as usize);
+    projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
+        2 * batch - 1,
+    ))));
+    let mut point = ProjectivePoint::GENERATOR;
+    for _ in 1..batch {
+        projective.push(point);
+        point += ProjectivePoint::GENERATOR;
+    }
+    let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
+    ProjectivePoint::batch_normalize(&projective, &mut affine);
+    affine
+        .iter()
+        .map(|point| point_words(point).expect("j·G is not infinity for j < n"))
+        .collect()
+}
+
 /// x and y as 32 big-endian bytes each, or `None` for the point at infinity.
 fn coordinates(point: &AffinePoint) -> Option<([u8; 32], [u8; 32])> {
     let encoded = point.to_sec1_point(false);
@@ -493,6 +672,25 @@ fn point_words(point: &AffinePoint) -> Option<PointWords> {
         words[8 + j] = u32::from_be_bytes(y[bytes].try_into().unwrap());
     }
     Some(words)
+}
+
+/// The point in `FePoint` form (`shaders/point.wgsl`): x and then y, each as the 20 limbs of
+/// 13 bits of `shaders/field_limbs.wgsl`, lowest first, two limbs to a word.
+fn fe_point_words(point: &PointWords) -> [u32; 20] {
+    let mut packed = [0; 20];
+    for (coordinate, words) in point.as_chunks::<8>().0.iter().enumerate() {
+        for k in 0..20 {
+            let bit = 13 * k;
+            let (word, shift) = (bit / 32, bit % 32);
+            let mut value = u64::from(words[word]);
+            if word + 1 < 8 {
+                value |= u64::from(words[word + 1]) << 32;
+            }
+            let limb = ((value >> shift) & 0x1fff) as u32;
+            packed[10 * coordinate + k / 2] |= limb << (16 * (k % 2));
+        }
+    }
+    packed
 }
 
 /// A one-shot channel whose receiving end is a future, to await wgpu's callbacks on any

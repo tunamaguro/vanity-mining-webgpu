@@ -1,5 +1,6 @@
 // Test kernels for shaders/field.wgsl (appended after u256.wgsl and field.wgsl).
-// Case i reads a[i] (and b[i]) and writes 8 words to out[i * 8 ..].
+// Case i reads a[i] (and b[i]) and writes 8 words to out[i * 8 ..]: the canonical result of
+// the operation on the limbs of a[i] and b[i].
 
 @group(0) @binding(0) var<storage, read> a: array<U256>;
 @group(0) @binding(1) var<storage, read> b: array<U256>;
@@ -11,7 +12,7 @@ fn test_fe_add(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, fe_add(a[i], b[i]));
+    store_result(i, fe_to_u256(fe_add(fe_from_u256(a[i]), fe_from_u256(b[i]))));
 }
 
 @compute @workgroup_size(64)
@@ -20,24 +21,7 @@ fn test_fe_sub(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, fe_sub(a[i], b[i]));
-}
-
-// The 512-bit input is a[i] + b[i] * 2^256.
-@compute @workgroup_size(64)
-fn test_fe_reduce(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&a) {
-        return;
-    }
-    let low = a[i];
-    let high = b[i];
-    var x: U512;
-    for (var j = 0u; j < 8u; j++) {
-        x[j] = low[j];
-        x[j + 8u] = high[j];
-    }
-    store_result(i, fe_reduce(x));
+    store_result(i, fe_to_u256(fe_sub(fe_from_u256(a[i]), fe_from_u256(b[i]))));
 }
 
 @compute @workgroup_size(64)
@@ -46,7 +30,7 @@ fn test_fe_mul(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, fe_mul(a[i], b[i]));
+    store_result(i, fe_to_u256(fe_mul(fe_from_u256(a[i]), fe_from_u256(b[i]))));
 }
 
 @compute @workgroup_size(64)
@@ -55,7 +39,7 @@ fn test_fe_sqr(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, fe_sqr(a[i]));
+    store_result(i, fe_to_u256(fe_sqr(fe_from_u256(a[i]))));
 }
 
 @compute @workgroup_size(64)
@@ -64,7 +48,7 @@ fn test_fe_inv(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, fe_inv(a[i]));
+    store_result(i, fe_to_u256(fe_inv(fe_from_u256(a[i]))));
 }
 
 fn store_result(i: u32, value: U256) {

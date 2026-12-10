@@ -64,6 +64,22 @@
             Each thread walks its own run of keys. A large GPU needs many to stay busy (an RTX
             4080 levels off around 65536); a small one is fine with fewer.
           </p>
+          <label>
+            Batch size
+            <select id="batch">
+              <option value="auto" selected>Auto</option>
+              <option value="8">8</option>
+              <option value="16">16</option>
+              <option value="32">32</option>
+              <option value="64">64</option>
+              <option value="128">128</option>
+            </select>
+          </label>
+          <p class="hint">
+            A larger batch takes fewer operations per key but more GPU memory per thread. Auto
+            uses 32, and if the search is expected to take more than five minutes, it tries
+            larger batches and keeps the fastest.
+          </p>
         </details>
       </section>
 

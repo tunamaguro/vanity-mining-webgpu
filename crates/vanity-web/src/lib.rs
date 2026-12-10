@@ -10,15 +10,20 @@
 //! ```js
 //! const gpu = await Gpu.open();
 //! const patterns = new Patterns(["prefix:zap,suffix:xyz", "contains:sats"]);
-//! const searcher = await Searcher.create(gpu, patterns, randomBytes(32), 65536);
+//! const searcher = await Searcher.create(gpu, patterns, randomBytes(32), 65536, 32);
 //! const key = await searcher.advance(100); // a Key, or undefined
 //! searcher.restart(randomBytes(32));       // before looking for the next key
+//!
+//! // Picking the batch during a long search (see vanity-core's `tune` module):
+//! const tuner = new BatchTuner(65536, 0.2, 1 / patterns.probability());
+//! const batch = tuner.record(rounds, seconds); // after each advance: a new batch, or undefined
 //! ```
 
 use k256::Scalar;
 use k256::elliptic_curve::PrimeField;
 use vanity_core::pattern::{self, Condition, Kind};
-use vanity_core::search::{self, MAX_THREADS};
+use vanity_core::search::{self, MAX_BATCH, MAX_THREADS};
+use vanity_core::tune;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -79,6 +84,12 @@ pub fn max_threads() -> u32 {
     MAX_THREADS
 }
 
+/// The largest batch a search can have.
+#[wasm_bindgen(js_name = maxBatch)]
+pub fn max_batch() -> u32 {
+    MAX_BATCH
+}
+
 /// Groups of conditions, as on the command line: a key matches when every condition of one
 /// group holds.
 #[wasm_bindgen]
@@ -116,30 +127,43 @@ pub struct Searcher(search::Search);
 
 #[wasm_bindgen]
 impl Searcher {
-    /// A search for `patterns` over `threads` lanes from the base key `base` (32 random bytes).
+    /// A search for `patterns` over `threads` lanes from the base key `base` (32 random bytes),
+    /// sharing each field inversion between `batch` keys per lane.
     pub async fn create(
         gpu: &Gpu,
         patterns: &Patterns,
         base: &[u8],
         threads: u32,
+        batch: u32,
     ) -> Result<Searcher, JsError> {
         if !(1..=MAX_THREADS).contains(&threads) {
             return Err(JsError::new(&format!(
                 "the number of threads must be between 1 and {MAX_THREADS}"
             )));
         }
+        if !(1..=MAX_BATCH).contains(&batch) {
+            return Err(JsError::new(&format!(
+                "the batch must be between 1 and {MAX_BATCH}"
+            )));
+        }
         let base = scalar(base)?;
-        let search = search::Search::new(&gpu.0, patterns.0.clone(), base, threads)
+        let search = search::Search::with_batch(&gpu.0, patterns.0.clone(), base, threads, batch)
             .await
             .map_err(js_error)?;
         Ok(Searcher(search))
     }
 
-    /// Moves every lane on by `steps` keys. Resolves to the first key found on the way, or to
+    /// How many keys one `advance(rounds)` checks.
+    #[wasm_bindgen(js_name = keysPerAdvance)]
+    pub fn keys_per_advance(&self, rounds: u32) -> f64 {
+        self.0.keys_per_advance(rounds) as f64
+    }
+
+    /// Moves every lane on by `rounds` rounds of keys. Resolves to the first key found on the way, or to
     /// `undefined`. Keys from one base are related, so take at most one and then
     /// [`restart`](Self::restart) with a new base.
-    pub async fn advance(&mut self, steps: u32) -> Result<Option<Key>, JsError> {
-        let batch = self.0.advance(steps).await.map_err(js_error)?;
+    pub async fn advance(&mut self, rounds: u32) -> Result<Option<Key>, JsError> {
+        let batch = self.0.advance(rounds).await.map_err(js_error)?;
         Ok(batch.found.into_iter().next().map(|found| {
             let pattern = self.0.patterns().groups()[found.group].to_string();
             Key { found, pattern }
@@ -155,6 +179,77 @@ impl Searcher {
     #[wasm_bindgen(getter)]
     pub fn threads(&self) -> u32 {
         self.0.threads()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn batch(&self) -> u32 {
+        self.0.batch()
+    }
+
+    /// How far a lane moves on per round.
+    #[wasm_bindgen(getter, js_name = pointsPerRound)]
+    pub fn points_per_round(&self) -> u32 {
+        self.0.points_per_round()
+    }
+}
+
+/// Picks the batch from timings of the search's own dispatches. See vanity-core's `tune`
+/// module.
+#[wasm_bindgen]
+pub struct BatchTuner(tune::BatchTuner);
+
+#[wasm_bindgen]
+impl BatchTuner {
+    /// A tuner for a search over `threads` lanes that is expected to check `expected_keys` keys
+    /// in all, with dispatches of about `target_seconds`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(threads: u32, target_seconds: f64, expected_keys: f64) -> BatchTuner {
+        BatchTuner(tune::BatchTuner::new(
+            threads,
+            target_seconds,
+            expected_keys,
+        ))
+    }
+
+    /// A tuner that keeps `batch`.
+    pub fn fixed(threads: u32, batch: u32) -> BatchTuner {
+        BatchTuner(tune::BatchTuner::fixed(threads, batch))
+    }
+
+    /// The batch to search with.
+    #[wasm_bindgen(getter)]
+    pub fn batch(&self) -> u32 {
+        self.0.batch()
+    }
+
+    /// Whether the batch is settled.
+    #[wasm_bindgen(getter)]
+    pub fn settled(&self) -> bool {
+        self.0.is_settled()
+    }
+
+    /// The batches timed so far, in order.
+    #[wasm_bindgen(getter, js_name = timedBatches)]
+    pub fn timed_batches(&self) -> Vec<u32> {
+        self.0.timed().iter().map(|&(batch, _)| batch).collect()
+    }
+
+    /// Their keys per second.
+    #[wasm_bindgen(getter, js_name = timedRates)]
+    pub fn timed_rates(&self) -> Vec<f64> {
+        self.0.timed().iter().map(|&(_, rate)| rate).collect()
+    }
+
+    /// Says that a searcher could not be created with the batch `record` asked for. Returns the
+    /// batch to create it with instead, the fastest one timed before.
+    pub fn failed(&mut self) -> u32 {
+        self.0.failed()
+    }
+
+    /// Records a dispatch of `rounds` rounds that took `seconds`. Returns the batch to create the
+    /// next searcher with if it changes, or `undefined`.
+    pub fn record(&mut self, rounds: u32, seconds: f64) -> Option<u32> {
+        self.0.record(rounds, seconds)
     }
 }
 

@@ -10,53 +10,90 @@ use k256::ProjectivePoint;
 use num_bigint::BigUint;
 use vanity_core::nip19::{self, ALPHABET};
 use vanity_core::pattern::Patterns;
-use vanity_core::search::{Batch, HIT_CAPACITY, Search};
+use vanity_core::search::{Batch, DEFAULT_BATCH, HIT_CAPACITY, Search};
 
 /// Not a multiple of the workgroup size, so the last workgroup has threads without a lane.
 const THREADS: u32 = 100;
+
+/// Batch sizes the tests try: one key per inversion, an odd one, and the default.
+const BATCHES: [u32; 3] = [1, 5, DEFAULT_BATCH];
 
 #[test]
 fn walk() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    for base in bases() {
-        let mut search = new_search(gpu, &patterns(&["prefix:q"]), &base);
-        check_lanes(&search, &base);
-        for steps in [0, 1, 7, 24] {
-            advance(&mut search, steps);
+    for batch in BATCHES {
+        for base in bases() {
+            let mut search = new_search(gpu, &patterns(&["prefix:q"]), &base, batch);
             check_lanes(&search, &base);
+            for rounds in [0, 1, 3, 2] {
+                advance(&mut search, rounds);
+                assert_eq!(search.position() % u64::from(2 * batch - 1), 0);
+                assert_eq!(search.keys_per_round(), 3 * (2 * batch - 1));
+                check_lanes(&search, &base);
+            }
         }
     }
 }
 
 /// Every matching key is reported, with the right position, group and keys, across dispatches.
+/// The first patterns say nothing about the top word, so every key goes to the matcher; with
+/// prefixes alone, the kernel rules keys out from the top words first (fe_top_word and
+/// fe_beta_top_words).
 #[test]
 fn hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    // Easy enough that 100 lanes × 16 keys give dozens of matches for every group.
-    let patterns = patterns(&["prefix:q", "suffix:p,contains:z", "contains:x9"]);
+    // Easy enough that 100 lanes give dozens of matches, and few enough that one dispatch
+    // never has more than HIT_CAPACITY.
+    let groups: [&[&str]; 2] = [
+        &["prefix:q", "suffix:p,contains:z", "contains:x9"],
+        &["prefix:q", "prefix:7z"],
+    ];
+    for groups in groups {
+        for (batch, rounds) in [(1, [5, 11]), (5, [1, 2]), (DEFAULT_BATCH, [1, 0])] {
+            check_hits(gpu, groups, batch, rounds);
+        }
+    }
+}
+
+/// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher.
+fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rounds: [u32; 2]) {
+    let patterns = patterns(groups);
     let base = &bases()[0];
-    let mut search = new_search(gpu, &patterns, base);
+    let mut search = new_search(gpu, &patterns, base, batch_size);
     let mut found = Vec::new();
-    for steps in [5, 11] {
-        let batch = advance(&mut search, steps);
+    for rounds in rounds {
+        let batch = advance(&mut search, rounds);
         assert_eq!(batch.dropped, 0, "no dispatch should overflow here");
         found.extend(batch.found);
     }
 
+    // Every point is three keys: λ^0, λ^1 and λ^2 times the lane's key.
+    let lambda = BigUint::parse_bytes(
+        b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
+        16,
+    )
+    .unwrap();
     let mut expected = Vec::new();
     for lane in 0..THREADS {
         for step in 0..search.position() {
-            let npub = nip19::npub(&x_bytes(&lane_key(base, lane, step)));
-            if let Some(group) = patterns.matching_group(&npub) {
-                expected.push((lane, step, group));
+            let mut key = lane_key(base, lane, step);
+            for power in 0..3u8 {
+                let npub = nip19::npub(&x_bytes(&key));
+                if let Some(group) = patterns.matching_group(&npub) {
+                    expected.push((lane, step, power, group));
+                }
+                key = key * &lambda % order();
             }
         }
     }
-    let mut got: Vec<(u32, u64, usize)> = found.iter().map(|f| (f.lane, f.step, f.group)).collect();
+    let mut got: Vec<(u32, u64, u8, usize)> = found
+        .iter()
+        .map(|f| (f.lane, f.step, f.power, f.group))
+        .collect();
     got.sort();
     if got != expected {
         let missing: Vec<_> = expected
@@ -70,9 +107,9 @@ fn hits() {
             .take(10)
             .collect();
         panic!(
-            "hits: expected {} matches, got {}\n  \
-             missing (lane, step, group): {missing:?}\n  \
-             extra   (lane, step, group): {extra:?}",
+            "hits for {groups:?} with batch {batch_size}: expected {} matches, got {}\n  \
+             missing (lane, step, power, group): {missing:?}\n  \
+             extra   (lane, step, power, group): {extra:?}",
             expected.len(),
             got.len(),
         );
@@ -83,7 +120,10 @@ fn hits() {
     );
 
     for f in &found {
-        let key = lane_key(base, f.lane, f.step);
+        let mut key = lane_key(base, f.lane, f.step);
+        for _ in 0..f.power {
+            key = key * &lambda % order();
+        }
         assert_eq!(f.secret_key, be_bytes(&limbs(&key)), "secret key of {f:?}");
         assert_eq!(f.public_key, x_bytes(&key), "public key of {f:?}");
     }
@@ -101,12 +141,15 @@ fn too_many_hits() {
         .map(|&c| format!("prefix:{}", c as char))
         .collect();
     let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-    let mut search = new_search(gpu, &patterns(&groups), &bases()[0]);
+    let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
 
-    let steps = 24;
-    let batch = advance(&mut search, steps);
+    let rounds = 4;
+    let batch = advance(&mut search, rounds);
     assert_eq!(batch.found.len() as u32, HIT_CAPACITY);
-    assert_eq!(batch.dropped, THREADS * steps - HIT_CAPACITY);
+    assert_eq!(
+        batch.dropped,
+        THREADS * rounds * search.keys_per_round() - HIT_CAPACITY
+    );
     for f in &batch.found {
         let first = f.npub().as_bytes()[nip19::NPUB_PREFIX.len()];
         assert_eq!(ALPHABET[f.group], first, "group of {f:?}");
@@ -120,7 +163,7 @@ fn restart() {
         return;
     };
     let [first, second] = bases();
-    let mut search = new_search(gpu, &patterns(&["prefix:q"]), &first);
+    let mut search = new_search(gpu, &patterns(&["prefix:q"]), &first, 3);
     advance(&mut search, 3);
     search.restart(scalar(&second));
     assert_eq!(search.position(), 0);
@@ -128,9 +171,9 @@ fn restart() {
     advance(&mut search, 2);
     check_lanes(&search, &second);
 
-    let before = search.secret_key(0, 0);
+    let before = search.secret_key(0, 0, 0);
     search.reseed();
-    assert_ne!(search.secret_key(0, 0), before, "reseed kept the base");
+    assert_ne!(search.secret_key(0, 0, 0), before, "reseed kept the base");
 }
 
 #[test]
@@ -144,15 +187,18 @@ fn random_base() {
     };
     let (a, b) = (new(), new());
     assert_ne!(
-        a.secret_key(0, 0),
-        b.secret_key(0, 0),
+        a.secret_key(0, 0, 0),
+        b.secret_key(0, 0, 0),
         "two random searches share a base"
     );
 
     // The start points come from the CPU, so this holds even before the kernel walks.
     let got = pollster::block_on(a.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
+    let half = u64::from(a.batch() - 1);
     for (lane, got) in (0..THREADS).zip(&got) {
-        let expected = point_words(&ProjectivePoint::mul_by_generator(&a.secret_key(lane, 0)));
+        let expected = point_words(&ProjectivePoint::mul_by_generator(
+            &a.secret_key(lane, half, 0),
+        ));
         assert_eq!(
             *got, expected,
             "lane {lane} does not start at its secret key's point"
@@ -180,13 +226,24 @@ fn patterns(groups: &[&str]) -> Patterns {
     Patterns::new(groups).unwrap()
 }
 
-fn new_search(gpu: &vanity_core::gpu::Gpu, patterns: &Patterns, base: &BigUint) -> Search {
-    pollster::block_on(Search::new(gpu, patterns.clone(), scalar(base), THREADS))
-        .unwrap_or_else(|e| panic!("{e:?}"))
+fn new_search(
+    gpu: &vanity_core::gpu::Gpu,
+    patterns: &Patterns,
+    base: &BigUint,
+    batch: u32,
+) -> Search {
+    pollster::block_on(Search::with_batch(
+        gpu,
+        patterns.clone(),
+        scalar(base),
+        THREADS,
+        batch,
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-fn advance(search: &mut Search, steps: u32) -> Batch {
-    pollster::block_on(search.advance(steps)).unwrap_or_else(|e| panic!("{e:?}"))
+fn advance(search: &mut Search, rounds: u32) -> Batch {
+    pollster::block_on(search.advance(rounds)).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 /// k + lane·2^64 + step (mod n).
@@ -200,9 +257,10 @@ fn x_bytes(key: &BigUint) -> [u8; 32] {
     be_bytes(words[..8].try_into().unwrap())
 }
 
-/// Checks that every lane holds the public key of k + lane·2^64 + position.
+/// Checks that every lane holds the public key of its next centre, k + lane·2^64 + position +
+/// batch − 1.
 fn check_lanes(search: &Search, base: &BigUint) {
-    let position = search.position();
+    let position = search.position() + u64::from(search.batch() - 1);
     let keys: Vec<BigUint> = (0..THREADS)
         .map(|lane| lane_key(base, lane, position))
         .collect();
@@ -211,7 +269,7 @@ fn check_lanes(search: &Search, base: &BigUint) {
     // secret_key is what turns a hit back into a key, so it must agree with the lanes.
     for (lane, expected) in (0..THREADS).zip(&expected) {
         let from_secret_key = point_words(&ProjectivePoint::mul_by_generator(
-            &search.secret_key(lane, position),
+            &search.secret_key(lane, position, 0),
         ));
         assert_eq!(
             from_secret_key, *expected,
