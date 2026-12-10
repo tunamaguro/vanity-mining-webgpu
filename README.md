@@ -15,7 +15,9 @@ https://tunamaguro.github.io/vanity-mining-webgpu/
 nix run github:tunamaguro/vanity-mining-webgpu#release -- --prefix zap
 ```
 
-Nix を使わない場合は、このリポジトリで `cargo run --release -p vanity-cli -- --prefix zap` のように実行します。
+ビルド済みのバイナリ (Linux・macOS・Windows の x86_64 / aarch64) は [Releases](https://github.com/tunamaguro/vanity-mining-webgpu/releases) からダウンロードできます。Linux で動かすには Vulkan ドライバ (Mesa など) が要ります。
+
+Nix もバイナリも使わない場合は、このリポジトリで `cargo run --release -p vanity-cli -- --prefix zap` のように実行します。
 
 ```sh
 nostr-vanity --prefix zap

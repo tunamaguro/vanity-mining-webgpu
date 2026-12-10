@@ -1,0 +1,193 @@
+name: Release
+
+# Builds the command-line binaries for each platform and the web front end, then publishes them
+# as a GitHub Release tagged yyyy.mm.dd.N (the date in Japan time; N counts up from 0 for each
+# release made the same day). Run it by hand from the Actions tab ("Run workflow").
+on:
+  workflow_dispatch:
+
+# Two runs at once could pick the same tag, so a second run waits for the first.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 links against an older glibc, so the binary runs on more distributions.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install rustup if missing
+        shell: bash
+        run: |
+          if command -v rustup >/dev/null; then exit 0; fi
+          case "$RUNNER_OS" in
+            Windows)
+              host="$(echo "$RUNNER_ARCH" | sed 's/X64/x86_64/; s/ARM64/aarch64/')-pc-windows-msvc"
+              curl -sSfL -o rustup-init.exe "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+              ./rustup-init.exe -y --default-toolchain none --profile minimal
+              rm rustup-init.exe
+              ;;
+            *)
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+              ;;
+          esac
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install toolchain
+        shell: bash
+        # rust-toolchain.toml picks the channel; add the target being built for.
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p vanity-cli --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="nostr-vanity-$TARGET"
+          mkdir -p "dist/$name"
+          case "$TARGET" in
+            *windows*) exe=nostr-vanity.exe ;;
+            *) exe=nostr-vanity ;;
+          esac
+          cp "target/$TARGET/release/$exe" README.md "dist/$name/"
+          cd dist
+          case "$TARGET" in
+            *windows*) pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'" ;;
+            *) tar -czf "$name.tar.gz" "$name" ;;
+          esac
+          rm -r "$name"
+          ls -l
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # For cache-nix-action to purge old caches.
+      actions: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Shares the cache with the Pages workflow, which builds the same package.
+      - name: Restore and save Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-pages-${{ hashFiles('**/flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-pages-
+          purge: true
+          purge-prefixes: nix-pages-
+          purge-created: 0
+          purge-primary-key: never
+
+      - name: Build
+        run: |
+          nix build .#web --print-build-logs
+          mkdir dist
+          # The Nix store copy is read-only; archive plain files with ordinary permissions.
+          cp -rL --no-preserve=mode,ownership result nostr-vanity-web
+          zip -r dist/nostr-vanity-web.zip nostr-vanity-web
+          tar -czf dist/nostr-vanity-web.tar.gz nostr-vanity-web
+          ls -l dist
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [cli, web]
+    runs-on: ubuntu-24.04
+    permissions:
+      # To push the tag and create the release.
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Pick the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          date="$(TZ=Asia/Tokyo date +%Y.%m.%d)"
+          # The highest N already used today, from the existing tags; -1 when there are none.
+          last="$(gh api "repos/$REPO/git/matching-refs/tags/$date." --jq '.[].ref' \
+            | sed -n "s|^refs/tags/$date\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+          tag="$date.$(( ${last:--1} + 1 ))"
+          echo "Tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$REPO" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes
