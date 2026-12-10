@@ -10,6 +10,8 @@ https://tunamaguro.github.io/vanity-mining-webgpu/
 
 Open it in a browser that supports WebGPU (recent Chrome, Edge, Safari and others) and start searching. Keys are made inside the browser and never sent anywhere. The secret key is not kept once the page is closed, so copy any key you find somewhere safe before closing it.
 
+The page is in English and Japanese, following the browser's language. Its settings come in presets for a phone, a standard device and a powerful GPU, and the page picks one from the device it is opened on.
+
 ## Command-line version
 
 ### Getting it
