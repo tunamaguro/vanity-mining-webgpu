@@ -109,7 +109,8 @@ fn needs_checksum_table(patterns: &Patterns) -> bool {
         .any(|compare| compare.word >= X_WORDS)
 }
 
-/// The WGSL for `patterns`. Goes after `u256.wgsl`, and defines:
+/// The WGSL for `patterns`. Goes after [`shader::U256`](crate::shader::U256) and
+/// [`shader::FIELD`](crate::shader::FIELD), and defines:
 ///
 /// - `NO_MATCH`
 /// - `fn matching_group(x: U256) -> u32`: the first group that holds for the npub of x (x
@@ -119,6 +120,11 @@ fn needs_checksum_table(patterns: &Patterns) -> bool {
 ///   that word, so a short test rules out almost every key for a prefix of 7 or more
 ///   characters, without the work of making x canonical first. For patterns it cannot tell
 ///   anything from (any condition that can sit away from the start), it is always true
+/// - `fn suffix_fracs(a: Fe) -> vec3<u32>`, `SUFFIX_FRAC_WIDTHS` and
+///   `fn may_match_low(lo: u32, width: u32) -> bool`: false only if no group can hold for
+///   BETA^m * x, m = 0, 1, 2, with lo = suffix_fracs(x)[m] and width = SUFFIX_FRAC_WIDTHS[m].
+///   It looks at the low bits of x that a suffix of 8 or more characters fixes, before the
+///   multiplication by BETA (see [`write_may_match_low`]); for other patterns it is always true
 /// - `fn load_checksum_table(local_index: u32)`: kernels must call it first thing, from
 ///   uniform control flow, with `@builtin(local_invocation_index)` and a workgroup size of
 ///   64. If a contains looks at the checksum, it copies [`checksum_table`] from the storage
@@ -164,6 +170,7 @@ pub fn wgsl(patterns: &Patterns) -> String {
     let _ = writeln!(w, "    return NO_MATCH;");
     let _ = writeln!(w, "}}");
     write_may_match(w, patterns);
+    write_may_match_low(w, patterns);
     out
 }
 
@@ -242,6 +249,100 @@ pub fn wgsl_candidates(patterns: &Patterns) -> String {
     write_may_match(w, patterns);
     out
 }
+
+/// The numbers of x's low bits that `shaders/field_limbs.wgsl` has a `fe_suffix_fracs_<r>` for
+/// (tests/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
+const SUFFIX_FRAC_BITS: [u32; 3] = [6, 11, 16];
+
+/// The low bits of x that the single-place conditions of `group` fix: how many of them, from
+/// bit 0 up without a gap, and their value. x's low 32 bits are word 7 of the string.
+fn fixed_low_bits(group: &crate::pattern::Group) -> (u32, u32) {
+    let (mut mask, mut value) = (0u32, 0u32);
+    for condition in group.conditions() {
+        if let [place] = places(condition).as_slice() {
+            for c in place.iter().filter(|c| c.word == X_WORDS - 1) {
+                mask |= c.mask;
+                value |= c.value;
+            }
+        }
+    }
+    let bits = mask.trailing_ones();
+    (bits, value & low_mask(bits))
+}
+
+fn low_mask(bits: u32) -> u32 {
+    if bits >= 32 {
+        u32::MAX
+    } else {
+        (1 << bits) - 1
+    }
+}
+
+/// The low bits that the filter on x's low bits uses (see [`write_may_match_low`]): the most
+/// of [`SUFFIX_FRAC_BITS`] that every group fixes, or None if some group fixes fewer than any.
+fn suffix_frac_bits(patterns: &Patterns) -> Option<u32> {
+    patterns
+        .groups()
+        .iter()
+        .map(|group| {
+            let (bits, _) = fixed_low_bits(group);
+            SUFFIX_FRAC_BITS.into_iter().filter(|&r| r <= bits).max()
+        })
+        .min()
+        .flatten()
+}
+
+/// `suffix_fracs`, `SUFFIX_FRAC_WIDTHS` and `may_match_low` (see [`wgsl`]).
+///
+/// fe_suffix_fracs_<r> gives, for each of x, BETA * x and BETA^2 * x made canonical (y), a
+/// range of 32-bit values that holds floor(2^32 frac(2^-r y / p)), whose top r bits j are
+/// -y / p mod 2^r. So the low r bits v of y that a group wants fix j = -v / p mod 2^r, and the
+/// group can only hold if the range meets j 2^(32 - r) .. (j + 1) 2^(32 - r).
+fn write_may_match_low(w: &mut String, patterns: &Patterns) {
+    let Some(r) = suffix_frac_bits(patterns) else {
+        let _ = writeln!(w, "const SUFFIX_FRAC_WIDTHS = vec3<u32>();");
+        let _ = writeln!(w, "fn suffix_fracs(a: Fe) -> vec3<u32> {{");
+        let _ = writeln!(w, "    return vec3<u32>();");
+        let _ = writeln!(w, "}}");
+        let _ = writeln!(w, "fn may_match_low(lo: u32, width: u32) -> bool {{");
+        let _ = writeln!(w, "    return true;");
+        let _ = writeln!(w, "}}");
+        return;
+    };
+    let _ = writeln!(w, "const SUFFIX_FRAC_WIDTHS = SUFFIX_FRAC_WIDTHS_{r};");
+    let _ = writeln!(w, "fn suffix_fracs(a: Fe) -> vec3<u32> {{");
+    let _ = writeln!(w, "    return fe_suffix_fracs_{r}(a);");
+    let _ = writeln!(w, "}}");
+    let _ = writeln!(w, "fn may_match_low(lo: u32, width: u32) -> bool {{");
+    let size = 1u32 << (32 - r);
+    for group in patterns.groups() {
+        let (_, value) = fixed_low_bits(group);
+        let j = 0u32.wrapping_sub((value & low_mask(r)).wrapping_mul(P_INV)) & low_mask(r);
+        let start = j << (32 - r);
+        // lo ..= lo + width meets start .. start + size (mod 2^32).
+        let _ = writeln!(
+            w,
+            "    if lo - {start:#010x}u + width < {size:#010x}u + width {{"
+        );
+        let _ = writeln!(w, "        return true;");
+        let _ = writeln!(w, "    }}");
+    }
+    let _ = writeln!(w, "    return false;");
+    let _ = writeln!(w, "}}");
+}
+
+/// 1 / p mod 2^32, for secp256k1's p, whose low word is 0xfffffc2f.
+const P_INV: u32 = {
+    let p0 = 0xffff_fc2fu32;
+    let mut inv = p0;
+    let mut i = 0;
+    // Each step doubles the bits that are right (p0 is its own inverse mod 8).
+    while i < 5 {
+        inv = inv.wrapping_mul(2u32.wrapping_sub(p0.wrapping_mul(inv)));
+        i += 1;
+    }
+    inv
+};
 
 /// `may_match`: a group may hold if each of its conditions has a place whose comparison on
 /// word 0 (if it has one) holds somewhere in the range. A comparison on the top bits (all a
@@ -670,6 +771,31 @@ mod tests {
                 },
             ]]
         );
+    }
+
+    #[test]
+    fn low_bits_for_long_suffixes() {
+        assert_eq!(0xffff_fc2fu32.wrapping_mul(P_INV), 1);
+        let bits = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
+            suffix_frac_bits(&Patterns::new(groups).unwrap())
+        };
+        // 6 characters are all checksum, 7 fix one bit of x, 8 six, 9 eleven, 10 sixteen.
+        assert_eq!(bits(&["suffix:zzzzzz"]), None);
+        assert_eq!(bits(&["suffix:szzzzzz"]), None);
+        assert_eq!(bits(&["suffix:zszzzzzz"]), Some(6));
+        assert_eq!(bits(&["suffix:zzszzzzzz"]), Some(11));
+        assert_eq!(bits(&["suffix:zzzszzzzzz"]), Some(16));
+        assert_eq!(bits(&["suffix:zzzzzzzszzzzzz"]), Some(16));
+        // Every group needs it.
+        assert_eq!(bits(&["suffix:zzszzzzzz", "suffix:zszzzzzz"]), Some(6));
+        assert_eq!(bits(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]), None);
+        assert_eq!(bits(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]), Some(11));
+        assert_eq!(bits(&["contains:zzszzzzzz"]), None);
+        // Every fe_suffix_fracs_<r> is there.
+        for r in SUFFIX_FRAC_BITS {
+            assert!(crate::shader::FIELD.contains(&format!("fn fe_suffix_fracs_{r}(")));
+        }
     }
 
     #[test]

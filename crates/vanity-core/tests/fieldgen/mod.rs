@@ -1062,6 +1062,102 @@ fn fe_beta_top_words_fine(bounds: &[u64; N]) -> String {
     )
 }
 
+/// The numbers of low bits of x that fe_suffix_fracs is generated for (see
+/// [`fe_suffix_fracs`]): what an 8, 9 and 10 character suffix fixes of x.
+pub const SUFFIX_BITS: [u32; 3] = [6, 11, 16];
+
+/// What fe_suffix_fracs_<r> computes, worked out from the limb bounds (see
+/// [`fe_suffix_fracs`]). [`SuffixFracs::estimate`] does the same arithmetic on the CPU.
+pub struct SuffixFracs {
+    /// 2^-r mod p.
+    pub t: BigUint,
+    /// For t and t * BETA, and each limb k, frac(t BETA^m 2^(13k) / p) * 2^32, rounded down.
+    pub fractions: [[u64; N]; 2],
+    /// floor(2^32 frac(t BETA^m y / p)) for the canonical BETA^m * a = y is in
+    /// lo ..= lo + widths[m] (mod 2^32), for the lo that fe_suffix_fracs returns.
+    pub widths: [u64; 3],
+}
+
+/// The plan of fe_suffix_fracs_<r> for limbs within `bounds`.
+pub fn suffix_fracs(bounds: &[u64; N], r: u32) -> SuffixFracs {
+    let p = p();
+    let bits = BITS as usize;
+    let half: BigUint = (&p + 1u8) >> 1;
+    let t = half.modpow(&BigUint::from(r), &p);
+    let alphas = [t.clone(), &t * beta() % &p];
+    let fraction = |alpha: &BigUint, k: usize| {
+        u64::try_from((((alpha << (bits * k)) % &p) << 32) / &p).unwrap()
+    };
+    let fractions = [0, 1].map(|m| std::array::from_fn(|k| fraction(&alphas[m], k)));
+    // What rounding the fractions down leaves out, at most, times p (as in beta_top).
+    let e = |alpha: &BigUint| -> BigUint {
+        (0..N)
+            .map(|k| BigUint::from(bounds[k]) * ((((alpha << (bits * k)) % &p) << 32) % &p))
+            .sum()
+    };
+    let (e0, e1) = (e(&alphas[0]), e(&alphas[1]));
+    let floor = |e: &BigUint| u64::try_from(e / &p).unwrap();
+    let ceil = u64::try_from((&e0 + &e1 + &p - 1u8) / &p).unwrap();
+    SuffixFracs {
+        t,
+        fractions,
+        widths: [floor(&e0), floor(&e1), ceil],
+    }
+}
+
+impl SuffixFracs {
+    /// fe_suffix_fracs_<r>(a) for the limbs a, computed like the generated WGSL.
+    pub fn estimate(&self, a: &[u32; N]) -> [u32; 3] {
+        let sum = |fractions: &[u64; N]| {
+            a.iter()
+                .zip(fractions)
+                .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)))
+        };
+        let (s0, s1) = (sum(&self.fractions[0]), sum(&self.fractions[1]));
+        let s2 = 0u32
+            .wrapping_sub(s0.wrapping_add(s1))
+            .wrapping_sub(self.widths[2] as u32);
+        [s0, s1, s2]
+    }
+}
+
+/// For BETA^m * a (m = 0, 1, 2) made canonical, y, a range of 32-bit values that holds
+/// floor(2^32 frac(2^-r y / p)), without the multiplication by BETA: which tells the low r bits
+/// of y apart.
+///
+/// With z = 2^-r y mod p, 2^r z = y + j p for one j in 0 .. 2^r, so j = floor(2^r z / p), the
+/// top r bits of 2^32 z / p, and j = -y / p mod 2^r: the low r bits of y fix j and the other way
+/// round. z / p = frac(t BETA^m a / p) for t = 2^-r mod p, which comes to 32 bits from a's limbs
+/// times frac(t BETA^m 2^(13k) / p), as in [`fe_beta_top_words`]; the sum is below the true
+/// value by at most the sum of bound_k * frac(2^32 frac(...)). For BETA^2, t (1 + BETA + BETA^2)
+/// a = 0 mod p makes the fraction minus those of t a and t BETA a, mod 1.
+///
+/// 20 multiply-adds for t BETA, and only 3 for t: most of its fractions are below 2^-32.
+fn fe_suffix_fracs(bounds: &[u64; N], r: u32) -> String {
+    let plan = suffix_fracs(bounds, r);
+    let mut b = Body::default();
+    let a = param(&mut b, "a", bounds);
+    for (m, fractions) in plan.fractions.iter().enumerate() {
+        let terms: Vec<String> = (0..N)
+            .filter(|&k| fractions[k] != 0)
+            .map(|k| format!("{} * {:#x}u", a[k].e, fractions[k]))
+            .collect();
+        let _ = writeln!(b.out, "    let s{m} = {};", terms.join(" + "));
+    }
+    let _ = writeln!(
+        b.out,
+        "    return vec3<u32>(s0, s1, 0u - (s0 + s1) - {}u);",
+        plan.widths[2]
+    );
+    format!(
+        "// For BETA^m * a made canonical, y: floor(2^32 frac(2^-{r} y / p)), whose top {r} bits\n\
+         // the low {r} bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_{r}[m] (mod 2^32).\n\
+         const SUFFIX_FRAC_WIDTHS_{r} = vec3<u32>({}u, {}u, {}u);\n\
+         fn fe_suffix_fracs_{r}(a: Fe) -> vec3<u32> {{\n{}}}\n",
+        plan.widths[0], plan.widths[1], plan.widths[2], b.out
+    )
+}
+
 /// The limb bounds of fe_add_wide and fe_sub_wide: limbs of a plus those of the multiple of p
 /// that fe_sub adds (at least those of b, so this also holds a + b).
 pub fn wide_bounds(bounds: &[u64; N]) -> [u64; N] {
@@ -1171,7 +1267,7 @@ pub fn generate() -> String {
     }
     out.push('\n');
     let _ = writeln!(out, "alias Fe = array<u32, {WORDS}>;\n");
-    let parts = [
+    let mut parts = vec![
         fe_mul(&bounds).wgsl,
         fe_sqr(&bounds).wgsl,
         fe_add(&bounds).wgsl,
@@ -1185,8 +1281,9 @@ pub fn generate() -> String {
         fe_top_word(&bounds),
         fe_beta_top_words(&bounds),
         fe_beta_top_words_fine(&bounds),
-        inv::fe_inv(),
     ];
+    parts.extend(SUFFIX_BITS.map(|r| fe_suffix_fracs(&bounds, r)));
+    parts.push(inv::fe_inv());
     for part in parts {
         out.push_str(&part);
         out.push('\n');

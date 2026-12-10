@@ -202,7 +202,14 @@ fn run(xs: &[U256], patterns: &Patterns, entry_point: &str) -> Option<Vec<u32>> 
     } else {
         ""
     };
-    let source = [shader::U256, &matcher, KERNELS, checksum_kernel].join("\n");
+    let source = [
+        shader::U256,
+        shader::FIELD,
+        &matcher,
+        KERNELS,
+        checksum_kernel,
+    ]
+    .join("\n");
     // Binding 1 belongs to the search kernel; it only needs some buffer here.
     let unused = [0u32; 4];
     Some(common::run(
