@@ -72,7 +72,7 @@ Examples:
   nostr-vanity --suffix 7 --format hex
 ```
 
-見つかった鍵は stdout に、進捗は stderr に出ます。WSL2 では GPU ドライバの設定が別に要るので、このリポジトリで `nix develop` に入ってから実行してください (詳しくは [DEVELOPMENT.md](DEVELOPMENT.md#wsl2))。
+見つかった鍵は stdout に、進捗は stderr に出ます。WSL2 では GPU ドライバの設定が別に要るので、このリポジトリで `nix develop` に入ってから実行してください 。
 
 ## パターンの書き方
 
