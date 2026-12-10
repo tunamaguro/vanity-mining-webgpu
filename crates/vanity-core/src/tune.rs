@@ -22,8 +22,10 @@
 
 use crate::search::DEFAULT_BATCH;
 
-/// The largest batch the tuner tries.
-pub const MAX_TUNED_BATCH: u32 = 128;
+/// The largest batch the tuner tries. Beyond it, even a device where the larger batch costs
+/// nothing more could gain at most about 2% per doubling (the inversion is already a few
+/// percent of the work at 256), while each thread's products take 40 bytes per key of batch.
+pub const MAX_TUNED_BATCH: u32 = 256;
 
 /// Searches expected to take less than this, at the default batch, keep it. An Intel UHD 770,
 /// which gains nothing from the other batches, loses about 4 s of searching to trying them

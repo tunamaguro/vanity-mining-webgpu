@@ -77,7 +77,7 @@ fn long() -> f64 {
 
 #[test]
 fn faster_with_larger_batches() {
-    // Like an RTX 4080: faster up to the largest batch tried (and much slower beyond it).
+    // Like an RTX 4080: faster up to 128, and much slower at 256.
     for clock in [steady, jump, ramp] {
         let device = Device {
             rate: |batch| match batch {
@@ -90,13 +90,13 @@ fn faster_with_larger_batches() {
             max_batch: 1024,
         };
         let mut tuner = BatchTuner::new(THREADS, TARGET, long());
-        let (switches, settled) = run(&device, &mut tuner, 60.0);
-        assert_eq!(switches, [64, MAX_TUNED_BATCH]);
-        assert_eq!(tuner.batch(), MAX_TUNED_BATCH);
+        let (switches, settled) = run(&device, &mut tuner, 80.0);
+        assert_eq!(switches, [64, 128, MAX_TUNED_BATCH, 128]);
+        assert_eq!(tuner.batch(), 128);
         let settled = settled.expect("settles");
-        assert!(settled < 30.0, "settled after {settled} s");
+        assert!(settled < 40.0, "settled after {settled} s");
         let batches: Vec<u32> = tuner.timed().iter().map(|&(batch, _)| batch).collect();
-        assert_eq!(batches, [32, 64, 128]);
+        assert_eq!(batches, [32, 64, 128, 256]);
         for &(batch, rate) in tuner.timed() {
             let expected = (device.rate)(batch);
             assert!(
@@ -105,6 +105,21 @@ fn faster_with_larger_batches() {
             );
         }
     }
+}
+
+#[test]
+fn stops_at_the_largest_batch() {
+    // Faster with every batch: the tuner does not go beyond MAX_TUNED_BATCH.
+    let device = Device {
+        rate: |batch| 10e9 + f64::from(batch) * 1e7,
+        clock: steady,
+        max_batch: 1024,
+    };
+    let mut tuner = BatchTuner::new(THREADS, TARGET, long());
+    let (switches, _) = run(&device, &mut tuner, 60.0);
+    assert_eq!(switches, [64, 128, MAX_TUNED_BATCH]);
+    assert!(tuner.is_settled());
+    assert_eq!(tuner.batch(), MAX_TUNED_BATCH);
 }
 
 #[test]
