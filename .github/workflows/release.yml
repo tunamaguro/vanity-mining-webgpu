@@ -35,10 +35,11 @@ jobs:
             targets: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
           # macOS runners are scarce, so one Apple silicon runner builds both macOS targets
-          # (x86_64 is a cross build) instead of waiting for a second macOS runner.
+          # (x86_64 is a cross build) instead of waiting for a second macOS runner. macos-26 is
+          # what macos-latest points to, the image most of the arm64 pool now runs.
           - name: apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin
-            os: macos-15
+            os: macos-26
           - name: x86_64-pc-windows-msvc
             targets: x86_64-pc-windows-msvc
             os: windows-2025
