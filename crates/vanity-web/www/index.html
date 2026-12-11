@@ -15,85 +15,114 @@
   <body>
     <main>
       <header>
-        <h1>Nostr vanity keys</h1>
-        <p>
-          Finds a Nostr key whose npub contains the text you choose, using your GPU through
-          WebGPU. Keys are made in this browser and never leave it.
+        <div class="title-row">
+          <h1 data-i18n="title">Nostr vanity keys</h1>
+          <label class="language">
+            <span class="visually-hidden" data-i18n="language">Language</span>
+            <select id="language">
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+            </select>
+          </label>
+        </div>
+        <p data-i18n="intro">
+          Finds a Nostr key whose npub contains the text you choose, using your GPU through WebGPU.
+          Keys are made in this browser and never leave it.
         </p>
       </header>
 
-      <p id="unsupported" class="notice error" hidden>
-        This browser does not support WebGPU, which the search needs. Recent versions of
-        Chrome, Edge and Safari have it; in other browsers it may have to be turned on first.
+      <p id="unsupported" class="notice error" data-i18n="unsupported" hidden>
+        This browser does not support WebGPU, which the search needs. Recent versions of Chrome,
+        Edge and Safari have it; in other browsers it may have to be turned on first.
       </p>
 
       <section aria-labelledby="patterns-heading">
-        <h2 id="patterns-heading">Patterns</h2>
-        <p class="hint">
+        <h2 id="patterns-heading" data-i18n="patternsHeading">Patterns</h2>
+        <p class="hint" data-i18n-html="patternsHint">
           Patterns look at the 58 characters after <code>npub1</code>, which only ever uses
-          <code>qpzry9x8gf2tvdw0s3jn54khce6mua7l</code> (no 1, b, i or o). A key matches when
-          every condition of a group holds; any one group is enough.
+          <code>qpzry9x8gf2tvdw0s3jn54khce6mua7l</code> (no 1, b, i or o). A key matches when every
+          condition of a group holds; any one group is enough.
         </p>
         <div id="groups"></div>
-        <button type="button" id="add-group">+ Add group (or)</button>
+        <button type="button" id="add-group" data-i18n="addGroup">+ Add group (or)</button>
         <p id="estimate" class="estimate" aria-live="polite"></p>
       </section>
 
       <section aria-labelledby="options-heading">
-        <h2 id="options-heading">Options</h2>
+        <h2 id="options-heading" data-i18n="optionsHeading">Options</h2>
         <div class="options">
           <label>
-            Output
+            <span data-i18n="output">Output</span>
             <select id="format">
-              <option value="npub">npub and nsec</option>
-              <option value="hex">hex public and secret key</option>
+              <option value="npub" data-i18n="format.npub">npub and nsec</option>
+              <option value="hex" data-i18n="format.hex">hex public and secret key</option>
             </select>
           </label>
           <label>
-            Keys to find
+            <span data-i18n="count">Keys to find</span>
             <input id="count" type="number" min="1" step="1" value="1" />
           </label>
-        </div>
-        <details>
-          <summary>Advanced</summary>
           <label>
-            GPU threads
-            <input id="threads" type="number" min="1" step="1" value="65536" />
+            <span data-i18n="preset">Device</span>
+            <select id="preset">
+              <option value="phone" data-i18n="preset.phone">Phone</option>
+              <option value="standard" data-i18n="preset.standard">Standard</option>
+              <option value="high" data-i18n="preset.high" selected>Powerful</option>
+              <option value="custom" data-i18n="preset.custom">Custom</option>
+            </select>
           </label>
-          <p class="hint">
-            Each thread walks its own run of keys. A large GPU needs many to stay busy (an RTX
-            4080 levels off around 65536); a small one is fine with fewer.
+        </div>
+        <p id="preset-detected" class="hint" aria-live="polite"></p>
+        <p class="hint" data-i18n="presetHint"></p>
+        <details>
+          <summary data-i18n="advanced">Advanced</summary>
+          <label>
+            <span data-i18n="threads">GPU threads</span>
+            <input
+              id="threads"
+              type="number"
+              min="1"
+              step="1"
+              value="65536"
+              list="thread-suggestions"
+            />
+          </label>
+          <datalist id="thread-suggestions"></datalist>
+          <p class="hint" data-i18n="threadsHint">
+            Each thread walks its own run of keys. A large GPU needs many to stay busy (an RTX 4080
+            levels off around 65536); a small one is fine with fewer.
           </p>
           <label>
-            Batch size
+            <span data-i18n="batch">Batch size</span>
             <select id="batch">
-              <option value="auto" selected>Auto</option>
+              <option value="auto" data-i18n="auto" selected>Auto</option>
               <option value="8">8</option>
               <option value="16">16</option>
               <option value="32">32</option>
               <option value="64">64</option>
               <option value="128">128</option>
+              <option value="256">256</option>
             </select>
           </label>
-          <p class="hint">
-            A larger batch takes fewer operations per key but more GPU memory per thread. Auto
-            uses 32, and if the search is expected to take more than five minutes, it tries
-            larger batches and keeps the fastest.
+          <p class="hint" data-i18n="batchHint">
+            A larger batch takes fewer operations per key but more GPU memory per thread. Auto uses
+            32, and if the search is expected to take more than five minutes, it tries larger
+            batches and keeps the fastest.
           </p>
         </details>
       </section>
 
       <div class="actions">
-        <button type="button" id="start" class="primary" disabled>Start</button>
-        <button type="button" id="stop" hidden>Stop</button>
+        <button type="button" id="start" class="primary" data-i18n="start" disabled>Start</button>
+        <button type="button" id="stop" data-i18n="stop" hidden>Stop</button>
       </div>
       <p id="adapter" class="hint"></p>
       <p id="status" aria-live="polite"></p>
       <p id="progress" class="progress"></p>
 
       <section id="results-section" aria-labelledby="results-heading" hidden>
-        <h2 id="results-heading">Keys</h2>
-        <p class="hint">
+        <h2 id="results-heading" data-i18n="resultsHeading">Keys</h2>
+        <p class="hint" data-i18n="resultsHint">
           Copy the secret key somewhere safe before leaving the page; it is not stored anywhere.
           Anyone who has it controls the account.
         </p>
@@ -101,10 +130,9 @@
       </section>
 
       <footer>
-        <p>
+        <p data-i18n-html="footer">
           Every key comes from its own fresh random starting point, drawn with
-          <code>crypto.getRandomValues</code>, and is checked again on the CPU before it is
-          shown.
+          <code>crypto.getRandomValues</code>, and is checked again on the CPU before it is shown.
           <a href="https://github.com/tunamaguro/vanity-mining-webgpu">Source code</a>
         </p>
       </footer>
