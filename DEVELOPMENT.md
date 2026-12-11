@@ -29,7 +29,7 @@ WSL2 には NVIDIA の Vulkan ドライバが無いので、devshell は `/dev/d
 
 ## 生成するファイル
 
-`crates/vanity-core/src/shaders/field_limbs.wgsl` は `tests/fieldgen/` の生成器が出力したファイルで、手で編集しません。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します。ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致することを確かめます。
+`crates/vanity-core/src/shaders/` の `field_limbs.wgsl`、`field_mul.wgsl`、`field_mul_int64.wgsl` は `tests/fieldgen/` の生成器が出力したファイルで、手で編集しません。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します。ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致することを確かめます。
 
 ## 速さの計測
 

@@ -1,7 +1,8 @@
-//! Checks that `src/shaders/field_limbs.wgsl` is what tests/fieldgen generates.
+//! Checks that the generated shaders in `src/shaders` (field_limbs.wgsl, field_mul.wgsl and
+//! field_mul_int64.wgsl) are what tests/fieldgen generates.
 //!
 //! ```sh
-//! VANITY_REGENERATE=1 cargo test --test codegen   # rewrite the file after changing fieldgen
+//! VANITY_REGENERATE=1 cargo test --test codegen   # rewrite the files after changing fieldgen
 //! ```
 //!
 //! The field arithmetic is written out without loops or arrays indexed at run time. GPU
@@ -13,16 +14,19 @@ mod fieldgen;
 use std::path::Path;
 
 #[test]
-fn field_limbs_is_up_to_date() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders/field_limbs.wgsl");
-    let generated = fieldgen::generate();
-    if std::env::var_os("VANITY_REGENERATE").is_some() {
-        std::fs::write(&path, &generated).expect("write field_limbs.wgsl");
-        return;
+fn field_shaders_are_up_to_date() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+    let regenerate = std::env::var_os("VANITY_REGENERATE").is_some();
+    for (name, generated) in fieldgen::generate() {
+        let path = dir.join(name);
+        if regenerate {
+            std::fs::write(&path, &generated).unwrap_or_else(|e| panic!("write {name}: {e}"));
+            continue;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == generated,
+            "src/shaders/{name} is out of date: run VANITY_REGENERATE=1 cargo test --test codegen"
+        );
     }
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed == generated,
-        "src/shaders/field_limbs.wgsl is out of date: run VANITY_REGENERATE=1 cargo test --test codegen"
-    );
 }

@@ -1,6 +1,6 @@
-// Test kernels for the Fe functions of shaders/field_limbs.wgsl on loose limbs (appended after
-// u256.wgsl and field.wgsl). Case i reads a[i] (and b[i]) as limbs and writes the canonical
-// result, 8 words, to out[i * 8 ..].
+// Test kernels for the Fe functions of shaders/field_limbs.wgsl and field_mul.wgsl (or
+// field_mul_int64.wgsl) on loose limbs (appended after u256.wgsl and field.wgsl). Case i reads
+// a[i] (and b[i]) as limbs and writes the canonical result, 8 words, to out[i * 8 ..].
 
 @group(0) @binding(0) var<storage, read> a: array<Fe>;
 @group(0) @binding(1) var<storage, read> b: array<Fe>;

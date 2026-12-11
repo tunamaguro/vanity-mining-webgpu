@@ -1,13 +1,15 @@
 // Arithmetic in secp256k1's base field: integers mod p, p = 2^256 - 2^32 - 977.
 //
-// Needs u256.wgsl in front of it, and field_limbs.wgsl after it (shader.rs appends it). A
-// field element is an Fe: 20 limbs of 13 bits, kept loose between operations (see
-// field_limbs.wgsl, which has fe_add, fe_sub, fe_mul, fe_sqr, fe_inv and the conversions to
-// and from U256). fe_to_u256 gives the canonical value in [0, p).
+// Needs u256.wgsl in front of it, and field_limbs.wgsl and one of field_mul.wgsl and
+// field_mul_int64.wgsl after it (shader.rs appends them). A field element is an Fe: 20 limbs of
+// 13 bits, kept loose between operations (see field_limbs.wgsl, which has fe_add, fe_sub,
+// fe_inv and the conversions to and from U256; fe_mul and fe_sqr are in field_mul.wgsl and
+// field_mul_int64.wgsl). fe_to_u256 gives the canonical value in [0, p).
 //
 // Useful identity: 2^256 = p + 2^32 + 977, so 2^256 ≡ 2^32 + 977 (mod p).
 //
-// Check it with `cat u256.wgsl field.wgsl field_limbs.wgsl | naga --stdin-file-path field.wgsl`
+// Check it with
+// `cat u256.wgsl field.wgsl field_limbs.wgsl field_mul.wgsl | naga --stdin-file-path field.wgsl`
 // (in src/shaders), and the behaviour with `cargo test --test field`.
 
 const P = U256(

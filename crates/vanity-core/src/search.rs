@@ -307,7 +307,8 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
+        let pipeline =
+            create_pipeline(device, &bind_group_layout, gpu.field(), &patterns, batch).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -528,6 +529,7 @@ impl Search {
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
+    field: &str,
     patterns: &Patterns,
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
@@ -542,7 +544,7 @@ async fn create_pipeline(
     let source = [
         constants.as_str(),
         shader::U256,
-        shader::FIELD,
+        field,
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
