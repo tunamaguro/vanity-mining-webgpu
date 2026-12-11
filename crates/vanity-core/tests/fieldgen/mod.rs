@@ -1294,6 +1294,7 @@ pub fn generate() -> String {
         fe_sub2(&bounds).wgsl,
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
+        fe_beta_to_u256(&bounds),
         fe_top_word(&bounds),
         fe_beta_top_words(&bounds),
         fe_beta_top_words_fine(&bounds),
@@ -1306,4 +1307,169 @@ pub fn generate() -> String {
     }
     out.pop();
     out
+}
+
+/// The plan of fe_beta_to_u256 (see there): for each 16-bit output column j, the signed
+/// coefficient of each input limb, and the bias added to the column so that it cannot go below
+/// zero; with the range of each column's value for limbs within the bounds.
+pub struct BetaDirect {
+    /// coefficients[j][i]: BETA * 2^(13i) mod p (or that minus p) has digit j = this, in base
+    /// 2^16 with digits in -2^15 .. 2^15.
+    pub coefficients: [[i64; N]; 16],
+    /// Added to column j; all of them together are a multiple of p.
+    pub bias: [u64; 16],
+    /// The least and the most column j can be, its carry in included.
+    pub ranges: [(u64, u64); 16],
+}
+
+/// Works out [`BetaDirect`] for limbs within `bounds`, after checking every column stays in
+/// 0 .. 2^32 and the biases add up to a multiple of p.
+pub fn beta_direct(bounds: &[u64; N]) -> BetaDirect {
+    use num_bigint::BigInt;
+    let p = BigInt::from(p());
+    let beta = BigInt::from(beta());
+    let r = BigInt::from(1u32 << 16);
+    let half = BigInt::from(1u32 << 15);
+    let mut coefficients = [[0i64; N]; 16];
+    for i in 0..N {
+        let rem = (&beta << (BITS as usize * i)) % &p;
+        let row = [rem.clone(), rem - &p].into_iter().find_map(|mut v| {
+            let mut row = [0i64; 16];
+            for digit in &mut row {
+                // The digit in -2^15 .. 2^15 that leaves v - digit divisible by 2^16.
+                let c = ((&v + &half) % &r + &r) % &r - &half;
+                *digit = i64::try_from(&c).unwrap();
+                v = (v - c) / &r;
+            }
+            (v == BigInt::ZERO).then_some(row)
+        });
+        let row = row.unwrap_or_else(|| panic!("BETA * 2^{} has no 16 signed digits", 13 * i));
+        for (j, &c) in row.iter().enumerate() {
+            coefficients[j][i] = c;
+        }
+    }
+    let r64 = 1u64 << 16;
+    let negative: Vec<u64> = (0..16)
+        .map(|j| {
+            (0..N)
+                .map(|i| bounds[i] * (-coefficients[j][i]).max(0) as u64)
+                .sum()
+        })
+        .collect();
+    let positive: Vec<u64> = (0..16)
+        .map(|j| {
+            (0..N)
+                .map(|i| bounds[i] * coefficients[j][i].max(0) as u64)
+                .sum()
+        })
+        .collect();
+    // q[j] * 2^16 goes into column j and q[j] comes off column j + 1, so the bias is a multiple
+    // of p: Σ bias_j 2^(16j) = q[15] * 2^256 - ... = q[15] * p, with q[15] * 2^256 written as
+    // q[15] * (p + 2^32 + 977), its 2^32 + 977 coming off columns 0 and 2.
+    let mut q: Vec<u64> = negative
+        .iter()
+        .map(|n| (n + 2 * (r64 - 1)).div_ceil(r64))
+        .collect();
+    q[0] = (negative[0] + 977 * q[15]).div_ceil(r64);
+    q[2] = (negative[2] + q[1] + q[15]).div_ceil(r64);
+    let bias: [u64; 16] = std::array::from_fn(|j| {
+        let take = if j == 0 { 977 * q[15] } else { q[j - 1] } + if j == 2 { q[15] } else { 0 };
+        r64 * q[j] - take
+    });
+    let total: BigInt = (0..16).map(|j| BigInt::from(bias[j]) << (16 * j)).sum();
+    assert_eq!(
+        total,
+        BigInt::from(q[15]) * &p,
+        "the biases are not a multiple of p"
+    );
+    let mut ranges = [(0u64, 0u64); 16];
+    let mut carry_max = 0u64;
+    for j in 0..16 {
+        let carry_min = if j == 0 { 0 } else { ranges[j - 1].0 >> 16 };
+        assert!(bias[j] >= negative[j], "column {j} can go below zero");
+        let (lo, hi) = (
+            bias[j] - negative[j] + carry_min,
+            bias[j] + positive[j] + carry_max,
+        );
+        assert!(hi <= u64::from(u32::MAX), "column {j} can reach 2^32");
+        ranges[j] = (lo, hi);
+        carry_max = hi >> 16;
+    }
+    BetaDirect {
+        coefficients,
+        bias,
+        ranges,
+    }
+}
+
+/// BETA * a made canonical, straight from a's limbs: BETA is a constant, so BETA * 2^(13i)
+/// mod p can be worked out here for every limb i, as 16 signed digits of 16 bits. Each 16-bit
+/// column of the result is then one sum of limbs times constants (positive and negative,
+/// with a bias that is a multiple of p to keep it above zero), and one carry pass gives the
+/// 256 bits, plus what passed 2^256 to fold back as in fe_to_u256. fe_mul followed by
+/// fe_to_u256 does the same with a reduction to 13-bit limbs in between and two carry passes.
+fn fe_beta_to_u256(bounds: &[u64; N]) -> String {
+    let plan = beta_direct(bounds);
+    let mut b = Body::default();
+    let a = param(&mut b, "a", bounds);
+    for j in 0..16 {
+        let mut e = format!("{}u", plan.bias[j]);
+        for (i, &c) in plan.coefficients[j].iter().enumerate() {
+            match c.signum() {
+                1 => e += &format!(" + {} * {c}u", a[i].e),
+                -1 => e += &format!(" - {} * {}u", a[i].e, -c),
+                _ => {}
+            }
+        }
+        if j > 0 {
+            e += &format!(" + (t{} >> 16u)", j - 1);
+        }
+        let _ = writeln!(b.out, "    let t{j} = {e};");
+        if j % 2 == 1 {
+            let _ = writeln!(
+                b.out,
+                "    let w{} = (t{} & 0xffffu) | (t{j} << 16u);",
+                j / 2,
+                j - 1
+            );
+        }
+    }
+    let h_max = plan.ranges[15].1 >> 16;
+    assert!(h_max * 977 < 1 << 32 && h_max < 1 << 31);
+    let out = &mut b.out;
+    let _ = writeln!(
+        out,
+        "    // 2^256 = 2^32 + 977 (mod p): what passed 2^256 goes into words 0 and 1."
+    );
+    let _ = writeln!(out, "    let h = t15 >> 16u;");
+    let _ = writeln!(out, "    let v0 = w0 + h * 977u;");
+    let _ = writeln!(out, "    let v1 = w1 + h + u32(v0 < w0);");
+    let _ = writeln!(out, "    var x = U256(v0, v1, w2, w3, w4, w5, w6, w7);");
+    let _ = writeln!(out, "    var hi = 0u;");
+    let _ = writeln!(out, "    // Rare: the fold carried out of word 1.");
+    let _ = writeln!(out, "    if v1 < w1 {{");
+    let _ = writeln!(
+        out,
+        "        let y = u256_add(x, U256(0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u));"
+    );
+    let _ = writeln!(out, "        x = y.value;");
+    let _ = writeln!(out, "        hi = y.carry;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    // Rare: the carry passed 2^256, or x may be p or more (as in fe_to_u256)."
+    );
+    let _ = writeln!(out, "    if hi != 0u || x[7] == 0xffffffffu {{");
+    let _ = writeln!(out, "        let y = u256_add(x, C);");
+    let _ = writeln!(out, "        if hi != 0u || y.carry == 1u {{");
+    let _ = writeln!(out, "            x = y.value;");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    return x;");
+    format!(
+        "// BETA * a as its canonical value: what fe_to_u256(fe_mul(a, fe_from_u256(BETA))) gives,\n\
+         // with one carry pass instead of a reduction to limbs and two passes.\n\
+         fn fe_beta_to_u256(a: Fe) -> U256 {{\n{}}}\n",
+        b.out
+    )
 }

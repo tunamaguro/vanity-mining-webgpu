@@ -88,6 +88,46 @@ fn limbs_to_u256() {
     check_limbs("to_u256", |x, _, p| x % p);
 }
 
+/// fe_beta_to_u256 is BETA * a made canonical, for limbs anywhere within the bounds.
+#[test]
+fn limbs_beta_to_u256() {
+    let beta = fieldgen::beta();
+    check_limbs("beta_to_u256", |x, _, p| (x * &beta) % p);
+}
+
+/// The same on the CPU, column by column as the generated code adds them, for many more limbs
+/// than the GPU test: every column stays in its range, and the result is BETA * a mod p.
+#[test]
+fn beta_to_u256_columns() {
+    let bounds = fieldgen::limb_bounds();
+    let plan = fieldgen::beta_direct(&bounds);
+    let (a, _) = limb_cases(&bounds, 0xbe7a);
+    let mut rng = SplitMix64(0xbe7b);
+    let random = (0..50_000)
+        .map(|_| -> Limbs { std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32) });
+    let p = big(&P);
+    let beta = fieldgen::beta();
+    for x in a.into_iter().chain(random) {
+        let mut low = BigUint::ZERO;
+        let mut carry = 0u64;
+        for j in 0..16 {
+            let mut t = plan.bias[j] as i64 + carry as i64;
+            for k in 0..N {
+                t += plan.coefficients[j][k] * i64::from(x[k]);
+            }
+            let (lo, hi) = plan.ranges[j];
+            assert!(
+                (lo as i64..=hi as i64).contains(&t),
+                "column {j} = {t} for {x:?}"
+            );
+            low += BigUint::from(t as u64 & 0xffff) << (16 * j);
+            carry = t as u64 >> 16;
+        }
+        let total = low + (BigUint::from(carry) << 256u32);
+        assert_eq!(total % &p, value(&x) * &beta % &p, "for {x:?}");
+    }
+}
+
 #[test]
 fn limbs_add() {
     check_limbs("add", |x, y, p| (x + y) % p);

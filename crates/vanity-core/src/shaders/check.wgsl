@@ -15,13 +15,14 @@ fn check(x: Fe, lane: u32, step: u32) {
     if !may || !has_lane {
         return;
     }
-    let x1 = fe_mul(x, fe_from_u256(BETA));
-    // x and BETA * x are made canonical, and BETA^2 * x = -x - BETA * x is worked out from
-    // those. (Written as a loop over the three, with fe_to_u256 only once, the kernel ran 10%
-    // slower on both GPUs, also for a prefix, which almost never gets here. Written out
-    // without the loop, it ran 1 to 6% slower everywhere but on the UHD 770 under DX12.)
+    // x and BETA * x are made canonical, BETA * x straight from the limbs of x (fe_beta_to_u256:
+    // short suffixes and contains ran up to 8% faster than with fe_mul by BETA and fe_to_u256),
+    // and BETA^2 * x = -x - BETA * x is worked out from those. (Written as a loop over the
+    // three, with fe_to_u256 only once, the kernel ran 10% slower on both GPUs, also for a
+    // prefix, which almost never gets here. Written out without the loop, it ran 1 to 6% slower
+    // everywhere but on the UHD 770 under DX12.)
     let u0 = fe_to_u256(x);
-    let u1 = fe_to_u256(x1);
+    let u1 = fe_beta_to_u256(x);
     let u2 = u256_neg_sum(u0, u1);
     for (var power = 0u; power < 3u; power++) {
         var u = u0;
