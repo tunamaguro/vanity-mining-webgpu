@@ -1330,8 +1330,8 @@ pub fn beta_direct(bounds: &[u64; N]) -> BetaDirect {
     let beta = BigInt::from(beta());
     let r = BigInt::from(1u32 << 16);
     let half = BigInt::from(1u32 << 15);
-    let mut coefficients = [[0i64; N]; 16];
-    for i in 0..N {
+    // The digits of BETA * 2^(13 i) mod p, one row per input limb i.
+    let rows: [[i64; 16]; N] = std::array::from_fn(|i| {
         let rem = (&beta << (BITS as usize * i)) % &p;
         let row = [rem.clone(), rem - &p].into_iter().find_map(|mut v| {
             let mut row = [0i64; 16];
@@ -1343,11 +1343,9 @@ pub fn beta_direct(bounds: &[u64; N]) -> BetaDirect {
             }
             (v == BigInt::ZERO).then_some(row)
         });
-        let row = row.unwrap_or_else(|| panic!("BETA * 2^{} has no 16 signed digits", 13 * i));
-        for (j, &c) in row.iter().enumerate() {
-            coefficients[j][i] = c;
-        }
-    }
+        row.unwrap_or_else(|| panic!("BETA * 2^{} has no 16 signed digits", 13 * i))
+    });
+    let coefficients: [[i64; N]; 16] = std::array::from_fn(|j| std::array::from_fn(|i| rows[i][j]));
     let r64 = 1u64 << 16;
     let negative: Vec<u64> = (0..16)
         .map(|j| {
