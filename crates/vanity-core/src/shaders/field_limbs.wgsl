@@ -25,19 +25,22 @@
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
 // multiplied by 15632 and added 20 limbs lower, and shifted left by 10 and added 18 limbs
-// lower, twice. The first carry runs in two independent stretches whose carry-outs are added
-// afterwards, so no chain of dependent instructions runs across all the limbs. The second
-// carries the upper limbs first, folds what passed 2^260 into the lower limbs, and then carries
-// those, so nothing is left above 2^260 for a third fold. fe_mul gets the
-// columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
-// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
+// lower. The columns from 20 up become limbs h0..h19 first: in fe_mul and fe_sqr, each keeps
+// its low 13 bits and takes what is above 13 bits in the column below, with no chain of
+// carries (h1..h19 can pass 13 bits); fe_mul_wide's columns are too large for that, so they
+// are carried, in two independent runs. Then limbs 11..21 are carried first, and what they carry
+// past 2^260 is added to h0..h2 before those are folded into limbs 0..4, so that one carry of
+// limbs 0..10 takes both folds and nothing is left above 2^260. fe_mul gets the columns with one
+// level of Karatsuba (300 partial products instead of 400). fe_sqr needs a_i * a_j only once
+// for both a_i * a_j and a_j * a_i, and gets those cross terms with one level of Karatsuba too:
+// 165 partial products instead of 210. fe_add and fe_sub add or subtract whole words, two
 // limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
 // half of a word borrows from the other), then pass every limb's carry one limb up, still on
 // the words: a few masks and shifts move both carries of a word at once.
 //
 // Limb bounds (limb 0 first):
 //     8191, 8200, 11267, 8196, 8195, 8195, 8195, 8195, 8195, 8195
-//     8195, 8195, 8230, 8195, 8195, 8195, 8195, 8195, 8195, 8195
+//     8195, 8195, 8228, 8195, 8195, 8195, 8195, 8195, 8195, 8195
 
 alias Fe = array<u32, 10>;
 
@@ -232,131 +235,105 @@ fn fe_mul(a: Fe, b: Fe) -> Fe {
     let c36 = z2c16;
     let c37 = z2c17;
     let c38 = z2c18;
-    // Column 19 keeps its low 13 bits; the rest goes up into column 20.
-    let c19t = c19;
-    let l19 = c19t & 8191u;
-    let c20t = c20 + (c19t >> 13u);
-    // Carry columns 20..38 into 13-bit limbs h0..h18 (2^260 and up), and h19 above.
-    let h0 = c20t & 8191u;
-    let ht1 = (c20t >> 13u) + c21;
-    let h1 = ht1 & 8191u;
-    let ht2 = (ht1 >> 13u) + c22;
-    let h2 = ht2 & 8191u;
-    let ht3 = (ht2 >> 13u) + c23;
-    let h3 = ht3 & 8191u;
-    let ht4 = (ht3 >> 13u) + c24;
-    let h4 = ht4 & 8191u;
-    let ht5 = (ht4 >> 13u) + c25;
-    let h5 = ht5 & 8191u;
-    let ht6 = (ht5 >> 13u) + c26;
-    let h6 = ht6 & 8191u;
-    let ht7 = (ht6 >> 13u) + c27;
-    let h7 = ht7 & 8191u;
-    let ht8 = (ht7 >> 13u) + c28;
-    let h8 = ht8 & 8191u;
-    let ht9 = (ht8 >> 13u) + c29;
-    let h9 = ht9 & 8191u;
-    let h10 = c30 & 8191u;
-    let ht11 = (c30 >> 13u) + c31;
-    let h11 = ht11 & 8191u;
-    let ht12 = (ht11 >> 13u) + c32;
-    let h12 = ht12 & 8191u;
-    let ht13 = (ht12 >> 13u) + c33;
-    let h13 = ht13 & 8191u;
-    let ht14 = (ht13 >> 13u) + c34;
-    let h14 = ht14 & 8191u;
-    let ht15 = (ht14 >> 13u) + c35;
-    let h15 = ht15 & 8191u;
-    let ht16 = (ht15 >> 13u) + c36;
-    let h16 = ht16 & 8191u;
-    let ht17 = (ht16 >> 13u) + c37;
-    let h17 = ht17 & 8191u;
-    let ht18 = (ht17 >> 13u) + c38;
-    let h18 = ht18 & 8191u;
-    let hc10 = ht9 >> 13u;
-    let h10x = h10 + (hc10 & 8191u);
-    let h11x = h11 + (hc10 >> 13u);
-    let h19 = ht18 >> 13u;
-    // Fold h0..h19 into the low columns, which are not carried yet.
-    let u0 = c0 + h0 * 15632u;
-    let u1 = c1 + h1 * 15632u;
-    let u2 = c2 + h2 * 15632u + (h0 << 10u);
-    let u3 = c3 + h3 * 15632u + (h1 << 10u);
-    let u4 = c4 + h4 * 15632u + (h2 << 10u);
-    let u5 = c5 + h5 * 15632u + (h3 << 10u);
-    let u6 = c6 + h6 * 15632u + (h4 << 10u);
-    let u7 = c7 + h7 * 15632u + (h5 << 10u);
-    let u8 = c8 + h8 * 15632u + (h6 << 10u);
-    let u9 = c9 + h9 * 15632u + (h7 << 10u);
-    let u10 = c10 + h10x * 15632u + (h8 << 10u);
-    let u11 = c11 + h11x * 15632u + (h9 << 10u);
-    let u12 = c12 + h12 * 15632u + (h10x << 10u);
-    let u13 = c13 + h13 * 15632u + (h11x << 10u);
+    // h_i: the low 13 bits of column 20 + i and the rest of column 19 + i (2^260 and up).
+    // Column 19 stays whole.
+    let h0 = c20 & 8191u;
+    let h1 = (c21 & 8191u) + (c20 >> 13u);
+    let h2 = (c22 & 8191u) + (c21 >> 13u);
+    let h3 = (c23 & 8191u) + (c22 >> 13u);
+    let h4 = (c24 & 8191u) + (c23 >> 13u);
+    let h5 = (c25 & 8191u) + (c24 >> 13u);
+    let h6 = (c26 & 8191u) + (c25 >> 13u);
+    let h7 = (c27 & 8191u) + (c26 >> 13u);
+    let h8 = (c28 & 8191u) + (c27 >> 13u);
+    let h9 = (c29 & 8191u) + (c28 >> 13u);
+    let h10 = (c30 & 8191u) + (c29 >> 13u);
+    let h11 = (c31 & 8191u) + (c30 >> 13u);
+    let h12 = (c32 & 8191u) + (c31 >> 13u);
+    let h13 = (c33 & 8191u) + (c32 >> 13u);
+    let h14 = (c34 & 8191u) + (c33 >> 13u);
+    let h15 = (c35 & 8191u) + (c34 >> 13u);
+    let h16 = (c36 & 8191u) + (c35 >> 13u);
+    let h17 = (c37 & 8191u) + (c36 >> 13u);
+    let h18 = (c38 & 8191u) + (c37 >> 13u);
+    let h19 = c38 >> 13u;
+    // Fold h into limbs 11..21 and carry them: vh11..vh21, and vh22 above them.
+    // vh20 and up are 2^260 and up.
+    let u11 = c11 + h11 * 15632u + (h9 << 10u);
+    let vh11 = u11 & 8191u;
+    let u12 = c12 + h12 * 15632u + (h10 << 10u);
+    let vht12 = (u11 >> 13u) + u12;
+    let vh12 = vht12 & 8191u;
+    let u13 = c13 + h13 * 15632u + (h11 << 10u);
+    let vht13 = (vht12 >> 13u) + u13;
+    let vh13 = vht13 & 8191u;
     let u14 = c14 + h14 * 15632u + (h12 << 10u);
+    let vht14 = (vht13 >> 13u) + u14;
+    let vh14 = vht14 & 8191u;
     let u15 = c15 + h15 * 15632u + (h13 << 10u);
+    let vht15 = (vht14 >> 13u) + u15;
+    let vh15 = vht15 & 8191u;
     let u16 = c16 + h16 * 15632u + (h14 << 10u);
+    let vht16 = (vht15 >> 13u) + u16;
+    let vh16 = vht16 & 8191u;
     let u17 = c17 + h17 * 15632u + (h15 << 10u);
+    let vht17 = (vht16 >> 13u) + u17;
+    let vh17 = vht17 & 8191u;
     let u18 = c18 + h18 * 15632u + (h16 << 10u);
-    let u19 = l19 + h19 * 15632u + (h17 << 10u);
+    let vht18 = (vht17 >> 13u) + u18;
+    let vh18 = vht18 & 8191u;
+    let u19 = c19 + h19 * 15632u + (h17 << 10u);
+    let vht19 = (vht18 >> 13u) + u19;
+    let vh19 = vht19 & 8191u;
     let u20 = h18 << 10u;
+    let vht20 = (vht19 >> 13u) + u20;
+    let vh20 = vht20 & 8191u;
     let u21 = h19 << 10u;
-    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
-    // vh9 and up are 2^260 and up.
-    let vh0 = u11 & 8191u;
-    let vht1 = (u11 >> 13u) + u12;
-    let vh1 = vht1 & 8191u;
-    let vht2 = (vht1 >> 13u) + u13;
-    let vh2 = vht2 & 8191u;
-    let vht3 = (vht2 >> 13u) + u14;
-    let vh3 = vht3 & 8191u;
-    let vht4 = (vht3 >> 13u) + u15;
-    let vh4 = vht4 & 8191u;
-    let vht5 = (vht4 >> 13u) + u16;
-    let vh5 = vht5 & 8191u;
-    let vht6 = (vht5 >> 13u) + u17;
-    let vh6 = vht6 & 8191u;
-    let vht7 = (vht6 >> 13u) + u18;
-    let vh7 = vht7 & 8191u;
-    let vht8 = (vht7 >> 13u) + u19;
-    let vh8 = vht8 & 8191u;
-    let vht9 = (vht8 >> 13u) + u20;
-    let vh9 = vht9 & 8191u;
-    let vht10 = (vht9 >> 13u) + u21;
-    let vh10 = vht10 & 8191u;
-    let vh11 = vht10 >> 13u;
-    // Fold what is above 2^260 into u0..u4.
-    let uf0 = u0 + vh9 * 15632u;
-    let uf1 = u1 + vh10 * 15632u;
-    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
-    let uf3 = u3 + (vh10 << 10u);
-    let uf4 = u4 + (vh11 << 10u);
-    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
-    let v0 = uf0 & 8191u;
-    let vt1 = (uf0 >> 13u) + uf1;
+    let vht21 = (vht20 >> 13u) + u21;
+    let vh21 = vht21 & 8191u;
+    let vh22 = vht21 >> 13u;
+    // Add vh20..vh22 to h0..h2, fold into limbs 0..10 and carry them: v0..v10, and v11 to add to
+    // limb 11.
+    let hf0 = h0 + vh20;
+    let hf1 = h1 + vh21;
+    let hf2 = h2 + vh22;
+    let u0 = c0 + hf0 * 15632u;
+    let v0 = u0 & 8191u;
+    let u1 = c1 + hf1 * 15632u;
+    let vt1 = (u0 >> 13u) + u1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + uf2;
+    let u2 = c2 + hf2 * 15632u + (hf0 << 10u);
+    let vt2 = (vt1 >> 13u) + u2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + uf3;
+    let u3 = c3 + h3 * 15632u + (hf1 << 10u);
+    let vt3 = (vt2 >> 13u) + u3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + uf4;
+    let u4 = c4 + h4 * 15632u + (hf2 << 10u);
+    let vt4 = (vt3 >> 13u) + u4;
     let v4 = vt4 & 8191u;
+    let u5 = c5 + h5 * 15632u + (h3 << 10u);
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
+    let u6 = c6 + h6 * 15632u + (h4 << 10u);
     let vt6 = (vt5 >> 13u) + u6;
     let v6 = vt6 & 8191u;
+    let u7 = c7 + h7 * 15632u + (h5 << 10u);
     let vt7 = (vt6 >> 13u) + u7;
     let v7 = vt7 & 8191u;
+    let u8 = c8 + h8 * 15632u + (h6 << 10u);
     let vt8 = (vt7 >> 13u) + u8;
     let v8 = vt8 & 8191u;
+    let u9 = c9 + h9 * 15632u + (h7 << 10u);
     let vt9 = (vt8 >> 13u) + u9;
     let v9 = vt9 & 8191u;
+    let u10 = c10 + h10 * 15632u + (h8 << 10u);
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
     let v11 = vt10 >> 13u;
-    let r11t = vh0 + (v11 & 8191u);
-    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
-    let r11 = r11t & 8191u;
-    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
+    let j11 = vh11 + v11;
+    let r11 = j11 & 8191u;
+    let r12 = vh12 + (j11 >> 13u);
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh13 << 16u), vh14 | (vh15 << 16u), vh16 | (vh17 << 16u), vh18 | (vh19 << 16u));
 }
 
 // (a * a) mod p.
@@ -381,171 +358,241 @@ fn fe_sqr(a: Fe) -> Fe {
     let a17 = a[8] >> 16u;
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    // The 39 columns.
+    // Karatsuba on the cross terms: s = a0 + a1.
+    let sa0 = a[0] + a[5];
+    let sa0_0 = sa0 & 0xffffu;
+    let sa0_1 = sa0 >> 16u;
+    let sa1 = a[1] + a[6];
+    let sa1_0 = sa1 & 0xffffu;
+    let sa1_1 = sa1 >> 16u;
+    let sa2 = a[2] + a[7];
+    let sa2_0 = sa2 & 0xffffu;
+    let sa2_1 = sa2 >> 16u;
+    let sa3 = a[3] + a[8];
+    let sa3_0 = sa3 & 0xffffu;
+    let sa3_1 = sa3 >> 16u;
+    let sa4 = a[4] + a[9];
+    let sa4_0 = sa4 & 0xffffu;
+    let sa4_1 = sa4 >> 16u;
+    // For k = 0..9: L, H and T of k and k + 10, then columns k, k + 30, k + 10 and k + 20.
+    let mid0 = a0 * a10;
     let c0 = a0 * a0;
-    let c1 = (a0 * a1) << 1u;
-    let c2 = ((a0 * a2) << 1u) + a1 * a1;
-    let c3 = (a0 * a3 + a1 * a2) << 1u;
-    let c4 = ((a0 * a4 + a1 * a3) << 1u) + a2 * a2;
-    let c5 = (a0 * a5 + a1 * a4 + a2 * a3) << 1u;
-    let c6 = ((a0 * a6 + a1 * a5 + a2 * a4) << 1u) + a3 * a3;
-    let c7 = (a0 * a7 + a1 * a6 + a2 * a5 + a3 * a4) << 1u;
-    let c8 = ((a0 * a8 + a1 * a7 + a2 * a6 + a3 * a5) << 1u) + a4 * a4;
-    let c9 = (a0 * a9 + a1 * a8 + a2 * a7 + a3 * a6 + a4 * a5) << 1u;
-    let c10 = ((a0 * a10 + a1 * a9 + a2 * a8 + a3 * a7 + a4 * a6) << 1u) + a5 * a5;
-    let c11 = (a0 * a11 + a1 * a10 + a2 * a9 + a3 * a8 + a4 * a7 + a5 * a6) << 1u;
-    let c12 = ((a0 * a12 + a1 * a11 + a2 * a10 + a3 * a9 + a4 * a8 + a5 * a7) << 1u) + a6 * a6;
-    let c13 = (a0 * a13 + a1 * a12 + a2 * a11 + a3 * a10 + a4 * a9 + a5 * a8 + a6 * a7) << 1u;
-    let c14 = ((a0 * a14 + a1 * a13 + a2 * a12 + a3 * a11 + a4 * a10 + a5 * a9 + a6 * a8) << 1u) + a7 * a7;
-    let c15 = (a0 * a15 + a1 * a14 + a2 * a13 + a3 * a12 + a4 * a11 + a5 * a10 + a6 * a9 + a7 * a8) << 1u;
-    let c16 = ((a0 * a16 + a1 * a15 + a2 * a14 + a3 * a13 + a4 * a12 + a5 * a11 + a6 * a10 + a7 * a9) << 1u) + a8 * a8;
-    let c17 = (a0 * a17 + a1 * a16 + a2 * a15 + a3 * a14 + a4 * a13 + a5 * a12 + a6 * a11 + a7 * a10 + a8 * a9) << 1u;
-    let c18 = ((a0 * a18 + a1 * a17 + a2 * a16 + a3 * a15 + a4 * a14 + a5 * a13 + a6 * a12 + a7 * a11 + a8 * a10) << 1u) + a9 * a9;
-    let c19 = (a0 * a19 + a1 * a18 + a2 * a17 + a3 * a16 + a4 * a15 + a5 * a14 + a6 * a13 + a7 * a12 + a8 * a11 + a9 * a10) << 1u;
-    let c20 = ((a1 * a19 + a2 * a18 + a3 * a17 + a4 * a16 + a5 * a15 + a6 * a14 + a7 * a13 + a8 * a12 + a9 * a11) << 1u) + a10 * a10;
-    let c21 = (a2 * a19 + a3 * a18 + a4 * a17 + a5 * a16 + a6 * a15 + a7 * a14 + a8 * a13 + a9 * a12 + a10 * a11) << 1u;
-    let c22 = ((a3 * a19 + a4 * a18 + a5 * a17 + a6 * a16 + a7 * a15 + a8 * a14 + a9 * a13 + a10 * a12) << 1u) + a11 * a11;
-    let c23 = (a4 * a19 + a5 * a18 + a6 * a17 + a7 * a16 + a8 * a15 + a9 * a14 + a10 * a13 + a11 * a12) << 1u;
-    let c24 = ((a5 * a19 + a6 * a18 + a7 * a17 + a8 * a16 + a9 * a15 + a10 * a14 + a11 * a13) << 1u) + a12 * a12;
-    let c25 = (a6 * a19 + a7 * a18 + a8 * a17 + a9 * a16 + a10 * a15 + a11 * a14 + a12 * a13) << 1u;
-    let c26 = ((a7 * a19 + a8 * a18 + a9 * a17 + a10 * a16 + a11 * a15 + a12 * a14) << 1u) + a13 * a13;
-    let c27 = (a8 * a19 + a9 * a18 + a10 * a17 + a11 * a16 + a12 * a15 + a13 * a14) << 1u;
-    let c28 = ((a9 * a19 + a10 * a18 + a11 * a17 + a12 * a16 + a13 * a15) << 1u) + a14 * a14;
-    let c29 = (a10 * a19 + a11 * a18 + a12 * a17 + a13 * a16 + a14 * a15) << 1u;
-    let c30 = ((a11 * a19 + a12 * a18 + a13 * a17 + a14 * a16) << 1u) + a15 * a15;
-    let c31 = (a12 * a19 + a13 * a18 + a14 * a17 + a15 * a16) << 1u;
-    let c32 = ((a13 * a19 + a14 * a18 + a15 * a17) << 1u) + a16 * a16;
-    let c33 = (a14 * a19 + a15 * a18 + a16 * a17) << 1u;
-    let c34 = ((a15 * a19 + a16 * a18) << 1u) + a17 * a17;
-    let c35 = (a16 * a19 + a17 * a18) << 1u;
-    let c36 = ((a17 * a19) << 1u) + a18 * a18;
-    let c37 = (a18 * a19) << 1u;
+    let lo10 = a1 * a9 + a2 * a8 + a3 * a7 + a4 * a6;
+    let hi10 = a11 * a19 + a12 * a18 + a13 * a17 + a14 * a16;
+    let mid10 = sa0_1 * sa4_1 + sa1_0 * sa4_0 + sa1_1 * sa3_1 + sa2_0 * sa3_0 + a5 * a15;
+    let c30 = (hi10 << 1u) + a15 * a15;
+    let q10 = mid0 + lo10;
+    let q20 = mid10 - lo10 - hi10;
+    let c10 = (q10 << 1u) + a5 * a5;
+    let c20 = (q20 << 1u) + a10 * a10;
+    let lo1 = a0 * a1;
+    let hi1 = a10 * a11;
+    let mid1 = sa0_0 * sa0_1;
+    let c1 = lo1 << 1u;
+    let lo11 = a2 * a9 + a3 * a8 + a4 * a7 + a5 * a6;
+    let hi11 = a12 * a19 + a13 * a18 + a14 * a17 + a15 * a16;
+    let mid11 = sa1_0 * sa4_1 + sa1_1 * sa4_0 + sa2_0 * sa3_1 + sa2_1 * sa3_0;
+    let c31 = hi11 << 1u;
+    let d1 = lo11 - hi1;
+    let q11 = mid1 + d1 - lo1;
+    let q21 = mid11 - hi11 - d1;
+    let c11 = q11 << 1u;
+    let c21 = q21 << 1u;
+    let lo2 = a0 * a2;
+    let hi2 = a10 * a12;
+    let mid2 = sa0_0 * sa1_0 + a1 * a11;
+    let c2 = (lo2 << 1u) + a1 * a1;
+    let lo12 = a3 * a9 + a4 * a8 + a5 * a7;
+    let hi12 = a13 * a19 + a14 * a18 + a15 * a17;
+    let mid12 = sa1_1 * sa4_1 + sa2_0 * sa4_0 + sa2_1 * sa3_1 + a6 * a16;
+    let c32 = (hi12 << 1u) + a16 * a16;
+    let d2 = lo12 - hi2;
+    let q12 = mid2 + d2 - lo2;
+    let q22 = mid12 - hi12 - d2;
+    let c12 = (q12 << 1u) + a6 * a6;
+    let c22 = (q22 << 1u) + a11 * a11;
+    let lo3 = a0 * a3 + a1 * a2;
+    let hi3 = a10 * a13 + a11 * a12;
+    let mid3 = sa0_0 * sa1_1 + sa0_1 * sa1_0;
+    let c3 = lo3 << 1u;
+    let lo13 = a4 * a9 + a5 * a8 + a6 * a7;
+    let hi13 = a14 * a19 + a15 * a18 + a16 * a17;
+    let mid13 = sa2_0 * sa4_1 + sa2_1 * sa4_0 + sa3_0 * sa3_1;
+    let c33 = hi13 << 1u;
+    let d3 = lo13 - hi3;
+    let q13 = mid3 + d3 - lo3;
+    let q23 = mid13 - hi13 - d3;
+    let c13 = q13 << 1u;
+    let c23 = q23 << 1u;
+    let lo4 = a0 * a4 + a1 * a3;
+    let hi4 = a10 * a14 + a11 * a13;
+    let mid4 = sa0_0 * sa2_0 + sa0_1 * sa1_1 + a2 * a12;
+    let c4 = (lo4 << 1u) + a2 * a2;
+    let lo14 = a5 * a9 + a6 * a8;
+    let hi14 = a15 * a19 + a16 * a18;
+    let mid14 = sa2_1 * sa4_1 + sa3_0 * sa4_0 + a7 * a17;
+    let c34 = (hi14 << 1u) + a17 * a17;
+    let d4 = lo14 - hi4;
+    let q14 = mid4 + d4 - lo4;
+    let q24 = mid14 - hi14 - d4;
+    let c14 = (q14 << 1u) + a7 * a7;
+    let c24 = (q24 << 1u) + a12 * a12;
+    let lo5 = a0 * a5 + a1 * a4 + a2 * a3;
+    let hi5 = a10 * a15 + a11 * a14 + a12 * a13;
+    let mid5 = sa0_0 * sa2_1 + sa0_1 * sa2_0 + sa1_0 * sa1_1;
+    let c5 = lo5 << 1u;
+    let lo15 = a6 * a9 + a7 * a8;
+    let hi15 = a16 * a19 + a17 * a18;
+    let mid15 = sa3_0 * sa4_1 + sa3_1 * sa4_0;
+    let c35 = hi15 << 1u;
+    let d5 = lo15 - hi5;
+    let q15 = mid5 + d5 - lo5;
+    let q25 = mid15 - hi15 - d5;
+    let c15 = q15 << 1u;
+    let c25 = q25 << 1u;
+    let lo6 = a0 * a6 + a1 * a5 + a2 * a4;
+    let hi6 = a10 * a16 + a11 * a15 + a12 * a14;
+    let mid6 = sa0_0 * sa3_0 + sa0_1 * sa2_1 + sa1_0 * sa2_0 + a3 * a13;
+    let c6 = (lo6 << 1u) + a3 * a3;
+    let lo16 = a7 * a9;
+    let hi16 = a17 * a19;
+    let mid16 = sa3_1 * sa4_1 + a8 * a18;
+    let c36 = (hi16 << 1u) + a18 * a18;
+    let d6 = lo16 - hi6;
+    let q16 = mid6 + d6 - lo6;
+    let q26 = mid16 - hi16 - d6;
+    let c16 = (q16 << 1u) + a8 * a8;
+    let c26 = (q26 << 1u) + a13 * a13;
+    let lo7 = a0 * a7 + a1 * a6 + a2 * a5 + a3 * a4;
+    let hi7 = a10 * a17 + a11 * a16 + a12 * a15 + a13 * a14;
+    let mid7 = sa0_0 * sa3_1 + sa0_1 * sa3_0 + sa1_0 * sa2_1 + sa1_1 * sa2_0;
+    let c7 = lo7 << 1u;
+    let lo17 = a8 * a9;
+    let hi17 = a18 * a19;
+    let mid17 = sa4_0 * sa4_1;
+    let c37 = hi17 << 1u;
+    let d7 = lo17 - hi7;
+    let q17 = mid7 + d7 - lo7;
+    let q27 = mid17 - hi17 - d7;
+    let c17 = q17 << 1u;
+    let c27 = q27 << 1u;
+    let lo8 = a0 * a8 + a1 * a7 + a2 * a6 + a3 * a5;
+    let hi8 = a10 * a18 + a11 * a17 + a12 * a16 + a13 * a15;
+    let mid8 = sa0_0 * sa4_0 + sa0_1 * sa3_1 + sa1_0 * sa3_0 + sa1_1 * sa2_1 + a4 * a14;
+    let c8 = (lo8 << 1u) + a4 * a4;
+    let mid18 = a9 * a19;
     let c38 = a19 * a19;
-    // Column 19 keeps its low 13 bits; the rest goes up into column 20.
-    let c19t = c19;
-    let l19 = c19t & 8191u;
-    let c20t = c20 + (c19t >> 13u);
-    // Carry columns 20..38 into 13-bit limbs h0..h18 (2^260 and up), and h19 above.
-    let h0 = c20t & 8191u;
-    let ht1 = (c20t >> 13u) + c21;
-    let h1 = ht1 & 8191u;
-    let ht2 = (ht1 >> 13u) + c22;
-    let h2 = ht2 & 8191u;
-    let ht3 = (ht2 >> 13u) + c23;
-    let h3 = ht3 & 8191u;
-    let ht4 = (ht3 >> 13u) + c24;
-    let h4 = ht4 & 8191u;
-    let ht5 = (ht4 >> 13u) + c25;
-    let h5 = ht5 & 8191u;
-    let ht6 = (ht5 >> 13u) + c26;
-    let h6 = ht6 & 8191u;
-    let ht7 = (ht6 >> 13u) + c27;
-    let h7 = ht7 & 8191u;
-    let ht8 = (ht7 >> 13u) + c28;
-    let h8 = ht8 & 8191u;
-    let ht9 = (ht8 >> 13u) + c29;
-    let h9 = ht9 & 8191u;
-    let h10 = c30 & 8191u;
-    let ht11 = (c30 >> 13u) + c31;
-    let h11 = ht11 & 8191u;
-    let ht12 = (ht11 >> 13u) + c32;
-    let h12 = ht12 & 8191u;
-    let ht13 = (ht12 >> 13u) + c33;
-    let h13 = ht13 & 8191u;
-    let ht14 = (ht13 >> 13u) + c34;
-    let h14 = ht14 & 8191u;
-    let ht15 = (ht14 >> 13u) + c35;
-    let h15 = ht15 & 8191u;
-    let ht16 = (ht15 >> 13u) + c36;
-    let h16 = ht16 & 8191u;
-    let ht17 = (ht16 >> 13u) + c37;
-    let h17 = ht17 & 8191u;
-    let ht18 = (ht17 >> 13u) + c38;
-    let h18 = ht18 & 8191u;
-    let hc10 = ht9 >> 13u;
-    let h10x = h10 + (hc10 & 8191u);
-    let h11x = h11 + (hc10 >> 13u);
-    let h19 = ht18 >> 13u;
-    // Fold h0..h19 into the low columns, which are not carried yet.
-    let u0 = c0 + h0 * 15632u;
-    let u1 = c1 + h1 * 15632u;
-    let u2 = c2 + h2 * 15632u + (h0 << 10u);
-    let u3 = c3 + h3 * 15632u + (h1 << 10u);
-    let u4 = c4 + h4 * 15632u + (h2 << 10u);
-    let u5 = c5 + h5 * 15632u + (h3 << 10u);
-    let u6 = c6 + h6 * 15632u + (h4 << 10u);
-    let u7 = c7 + h7 * 15632u + (h5 << 10u);
-    let u8 = c8 + h8 * 15632u + (h6 << 10u);
-    let u9 = c9 + h9 * 15632u + (h7 << 10u);
-    let u10 = c10 + h10x * 15632u + (h8 << 10u);
-    let u11 = c11 + h11x * 15632u + (h9 << 10u);
-    let u12 = c12 + h12 * 15632u + (h10x << 10u);
-    let u13 = c13 + h13 * 15632u + (h11x << 10u);
+    let q18 = mid8 - lo8 - hi8;
+    let q28 = mid18 + hi8;
+    let c18 = (q18 << 1u) + a9 * a9;
+    let c28 = (q28 << 1u) + a14 * a14;
+    let lo9 = a0 * a9 + a1 * a8 + a2 * a7 + a3 * a6 + a4 * a5;
+    let hi9 = a10 * a19 + a11 * a18 + a12 * a17 + a13 * a16 + a14 * a15;
+    let mid9 = sa0_0 * sa4_1 + sa0_1 * sa4_0 + sa1_0 * sa3_1 + sa1_1 * sa3_0 + sa2_0 * sa2_1;
+    let c9 = lo9 << 1u;
+    let q19 = mid9 - lo9 - hi9;
+    let q29 = hi9;
+    let c19 = q19 << 1u;
+    let c29 = q29 << 1u;
+    // h_i: the low 13 bits of column 20 + i and the rest of column 19 + i (2^260 and up).
+    // Column 19 stays whole.
+    let h0 = c20 & 8191u;
+    let h1 = (c21 & 8191u) + (c20 >> 13u);
+    let h2 = (c22 & 8191u) + (c21 >> 13u);
+    let h3 = (c23 & 8191u) + (c22 >> 13u);
+    let h4 = (c24 & 8191u) + (c23 >> 13u);
+    let h5 = (c25 & 8191u) + (c24 >> 13u);
+    let h6 = (c26 & 8191u) + (c25 >> 13u);
+    let h7 = (c27 & 8191u) + (c26 >> 13u);
+    let h8 = (c28 & 8191u) + (c27 >> 13u);
+    let h9 = (c29 & 8191u) + (c28 >> 13u);
+    let h10 = (c30 & 8191u) + (c29 >> 13u);
+    let h11 = (c31 & 8191u) + (c30 >> 13u);
+    let h12 = (c32 & 8191u) + (c31 >> 13u);
+    let h13 = (c33 & 8191u) + (c32 >> 13u);
+    let h14 = (c34 & 8191u) + (c33 >> 13u);
+    let h15 = (c35 & 8191u) + (c34 >> 13u);
+    let h16 = (c36 & 8191u) + (c35 >> 13u);
+    let h17 = (c37 & 8191u) + (c36 >> 13u);
+    let h18 = (c38 & 8191u) + (c37 >> 13u);
+    let h19 = c38 >> 13u;
+    // Fold h into limbs 11..21 and carry them: vh11..vh21, and vh22 above them.
+    // vh20 and up are 2^260 and up.
+    let u11 = c11 + h11 * 15632u + (h9 << 10u);
+    let vh11 = u11 & 8191u;
+    let u12 = c12 + h12 * 15632u + (h10 << 10u);
+    let vht12 = (u11 >> 13u) + u12;
+    let vh12 = vht12 & 8191u;
+    let u13 = c13 + h13 * 15632u + (h11 << 10u);
+    let vht13 = (vht12 >> 13u) + u13;
+    let vh13 = vht13 & 8191u;
     let u14 = c14 + h14 * 15632u + (h12 << 10u);
+    let vht14 = (vht13 >> 13u) + u14;
+    let vh14 = vht14 & 8191u;
     let u15 = c15 + h15 * 15632u + (h13 << 10u);
+    let vht15 = (vht14 >> 13u) + u15;
+    let vh15 = vht15 & 8191u;
     let u16 = c16 + h16 * 15632u + (h14 << 10u);
+    let vht16 = (vht15 >> 13u) + u16;
+    let vh16 = vht16 & 8191u;
     let u17 = c17 + h17 * 15632u + (h15 << 10u);
+    let vht17 = (vht16 >> 13u) + u17;
+    let vh17 = vht17 & 8191u;
     let u18 = c18 + h18 * 15632u + (h16 << 10u);
-    let u19 = l19 + h19 * 15632u + (h17 << 10u);
+    let vht18 = (vht17 >> 13u) + u18;
+    let vh18 = vht18 & 8191u;
+    let u19 = c19 + h19 * 15632u + (h17 << 10u);
+    let vht19 = (vht18 >> 13u) + u19;
+    let vh19 = vht19 & 8191u;
     let u20 = h18 << 10u;
+    let vht20 = (vht19 >> 13u) + u20;
+    let vh20 = vht20 & 8191u;
     let u21 = h19 << 10u;
-    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
-    // vh9 and up are 2^260 and up.
-    let vh0 = u11 & 8191u;
-    let vht1 = (u11 >> 13u) + u12;
-    let vh1 = vht1 & 8191u;
-    let vht2 = (vht1 >> 13u) + u13;
-    let vh2 = vht2 & 8191u;
-    let vht3 = (vht2 >> 13u) + u14;
-    let vh3 = vht3 & 8191u;
-    let vht4 = (vht3 >> 13u) + u15;
-    let vh4 = vht4 & 8191u;
-    let vht5 = (vht4 >> 13u) + u16;
-    let vh5 = vht5 & 8191u;
-    let vht6 = (vht5 >> 13u) + u17;
-    let vh6 = vht6 & 8191u;
-    let vht7 = (vht6 >> 13u) + u18;
-    let vh7 = vht7 & 8191u;
-    let vht8 = (vht7 >> 13u) + u19;
-    let vh8 = vht8 & 8191u;
-    let vht9 = (vht8 >> 13u) + u20;
-    let vh9 = vht9 & 8191u;
-    let vht10 = (vht9 >> 13u) + u21;
-    let vh10 = vht10 & 8191u;
-    let vh11 = vht10 >> 13u;
-    // Fold what is above 2^260 into u0..u4.
-    let uf0 = u0 + vh9 * 15632u;
-    let uf1 = u1 + vh10 * 15632u;
-    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
-    let uf3 = u3 + (vh10 << 10u);
-    let uf4 = u4 + (vh11 << 10u);
-    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
-    let v0 = uf0 & 8191u;
-    let vt1 = (uf0 >> 13u) + uf1;
+    let vht21 = (vht20 >> 13u) + u21;
+    let vh21 = vht21 & 8191u;
+    let vh22 = vht21 >> 13u;
+    // Add vh20..vh22 to h0..h2, fold into limbs 0..10 and carry them: v0..v10, and v11 to add to
+    // limb 11.
+    let hf0 = h0 + vh20;
+    let hf1 = h1 + vh21;
+    let hf2 = h2 + vh22;
+    let u0 = c0 + hf0 * 15632u;
+    let v0 = u0 & 8191u;
+    let u1 = c1 + hf1 * 15632u;
+    let vt1 = (u0 >> 13u) + u1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + uf2;
+    let u2 = c2 + hf2 * 15632u + (hf0 << 10u);
+    let vt2 = (vt1 >> 13u) + u2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + uf3;
+    let u3 = c3 + h3 * 15632u + (hf1 << 10u);
+    let vt3 = (vt2 >> 13u) + u3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + uf4;
+    let u4 = c4 + h4 * 15632u + (hf2 << 10u);
+    let vt4 = (vt3 >> 13u) + u4;
     let v4 = vt4 & 8191u;
+    let u5 = c5 + h5 * 15632u + (h3 << 10u);
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
+    let u6 = c6 + h6 * 15632u + (h4 << 10u);
     let vt6 = (vt5 >> 13u) + u6;
     let v6 = vt6 & 8191u;
+    let u7 = c7 + h7 * 15632u + (h5 << 10u);
     let vt7 = (vt6 >> 13u) + u7;
     let v7 = vt7 & 8191u;
+    let u8 = c8 + h8 * 15632u + (h6 << 10u);
     let vt8 = (vt7 >> 13u) + u8;
     let v8 = vt8 & 8191u;
+    let u9 = c9 + h9 * 15632u + (h7 << 10u);
     let vt9 = (vt8 >> 13u) + u9;
     let v9 = vt9 & 8191u;
+    let u10 = c10 + h10 * 15632u + (h8 << 10u);
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
     let v11 = vt10 >> 13u;
-    let r11t = vh0 + (v11 & 8191u);
-    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
-    let r11 = r11t & 8191u;
-    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
+    let j11 = vh11 + v11;
+    let r11 = j11 & 8191u;
+    let r12 = vh12 + (j11 >> 13u);
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh13 << 16u), vh14 | (vh15 << 16u), vh16 | (vh17 << 16u), vh18 | (vh19 << 16u));
 }
 
 // (a + b) mod p.
@@ -832,14 +879,14 @@ fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
     let h5 = ht5 & 8191u;
     let ht6 = (ht5 >> 13u) + c26;
     let h6 = ht6 & 8191u;
-    let ht7 = (ht6 >> 13u) + c27;
-    let h7 = ht7 & 8191u;
-    let ht8 = (ht7 >> 13u) + c28;
+    let h7 = c27 & 8191u;
+    let ht8 = (c27 >> 13u) + c28;
     let h8 = ht8 & 8191u;
     let ht9 = (ht8 >> 13u) + c29;
     let h9 = ht9 & 8191u;
-    let h10 = c30 & 8191u;
-    let ht11 = (c30 >> 13u) + c31;
+    let ht10 = (ht9 >> 13u) + c30;
+    let h10 = ht10 & 8191u;
+    let ht11 = (ht10 >> 13u) + c31;
     let h11 = ht11 & 8191u;
     let ht12 = (ht11 >> 13u) + c32;
     let h12 = ht12 & 8191u;
@@ -855,90 +902,87 @@ fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
     let h17 = ht17 & 8191u;
     let ht18 = (ht17 >> 13u) + c38;
     let h18 = ht18 & 8191u;
-    let hc10 = ht9 >> 13u;
-    let h10x = h10 + (hc10 & 8191u);
-    let h11x = h11 + (hc10 >> 13u);
+    let hc7 = ht6 >> 13u;
+    let h7x = h7 + (hc7 & 8191u);
+    let h8x = h8 + (hc7 >> 13u);
     let h19 = ht18 >> 13u;
-    // Fold h0..h19 into the low columns, which are not carried yet.
-    let u0 = c0 + h0 * 15632u;
-    let u1 = c1 + h1 * 15632u;
-    let u2 = c2 + h2 * 15632u + (h0 << 10u);
-    let u3 = c3 + h3 * 15632u + (h1 << 10u);
-    let u4 = c4 + h4 * 15632u + (h2 << 10u);
-    let u5 = c5 + h5 * 15632u + (h3 << 10u);
-    let u6 = c6 + h6 * 15632u + (h4 << 10u);
-    let u7 = c7 + h7 * 15632u + (h5 << 10u);
-    let u8 = c8 + h8 * 15632u + (h6 << 10u);
-    let u9 = c9 + h9 * 15632u + (h7 << 10u);
-    let u10 = c10 + h10x * 15632u + (h8 << 10u);
-    let u11 = c11 + h11x * 15632u + (h9 << 10u);
-    let u12 = c12 + h12 * 15632u + (h10x << 10u);
-    let u13 = c13 + h13 * 15632u + (h11x << 10u);
+    // Fold h into limbs 11..21 and carry them: vh11..vh21, and vh22 above them.
+    // vh20 and up are 2^260 and up.
+    let u11 = c11 + h11 * 15632u + (h9 << 10u);
+    let vh11 = u11 & 8191u;
+    let u12 = c12 + h12 * 15632u + (h10 << 10u);
+    let vht12 = (u11 >> 13u) + u12;
+    let vh12 = vht12 & 8191u;
+    let u13 = c13 + h13 * 15632u + (h11 << 10u);
+    let vht13 = (vht12 >> 13u) + u13;
+    let vh13 = vht13 & 8191u;
     let u14 = c14 + h14 * 15632u + (h12 << 10u);
+    let vht14 = (vht13 >> 13u) + u14;
+    let vh14 = vht14 & 8191u;
     let u15 = c15 + h15 * 15632u + (h13 << 10u);
+    let vht15 = (vht14 >> 13u) + u15;
+    let vh15 = vht15 & 8191u;
     let u16 = c16 + h16 * 15632u + (h14 << 10u);
+    let vht16 = (vht15 >> 13u) + u16;
+    let vh16 = vht16 & 8191u;
     let u17 = c17 + h17 * 15632u + (h15 << 10u);
+    let vht17 = (vht16 >> 13u) + u17;
+    let vh17 = vht17 & 8191u;
     let u18 = c18 + h18 * 15632u + (h16 << 10u);
+    let vht18 = (vht17 >> 13u) + u18;
+    let vh18 = vht18 & 8191u;
     let u19 = l19 + h19 * 15632u + (h17 << 10u);
+    let vht19 = (vht18 >> 13u) + u19;
+    let vh19 = vht19 & 8191u;
     let u20 = h18 << 10u;
+    let vht20 = (vht19 >> 13u) + u20;
+    let vh20 = vht20 & 8191u;
     let u21 = h19 << 10u;
-    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
-    // vh9 and up are 2^260 and up.
-    let vh0 = u11 & 8191u;
-    let vht1 = (u11 >> 13u) + u12;
-    let vh1 = vht1 & 8191u;
-    let vht2 = (vht1 >> 13u) + u13;
-    let vh2 = vht2 & 8191u;
-    let vht3 = (vht2 >> 13u) + u14;
-    let vh3 = vht3 & 8191u;
-    let vht4 = (vht3 >> 13u) + u15;
-    let vh4 = vht4 & 8191u;
-    let vht5 = (vht4 >> 13u) + u16;
-    let vh5 = vht5 & 8191u;
-    let vht6 = (vht5 >> 13u) + u17;
-    let vh6 = vht6 & 8191u;
-    let vht7 = (vht6 >> 13u) + u18;
-    let vh7 = vht7 & 8191u;
-    let vht8 = (vht7 >> 13u) + u19;
-    let vh8 = vht8 & 8191u;
-    let vht9 = (vht8 >> 13u) + u20;
-    let vh9 = vht9 & 8191u;
-    let vht10 = (vht9 >> 13u) + u21;
-    let vh10 = vht10 & 8191u;
-    let vh11 = vht10 >> 13u;
-    // Fold what is above 2^260 into u0..u4.
-    let uf0 = u0 + vh9 * 15632u;
-    let uf1 = u1 + vh10 * 15632u;
-    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
-    let uf3 = u3 + (vh10 << 10u);
-    let uf4 = u4 + (vh11 << 10u);
-    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
-    let v0 = uf0 & 8191u;
-    let vt1 = (uf0 >> 13u) + uf1;
+    let vht21 = (vht20 >> 13u) + u21;
+    let vh21 = vht21 & 8191u;
+    let vh22 = vht21 >> 13u;
+    // Add vh20..vh22 to h0..h2, fold into limbs 0..10 and carry them: v0..v10, and v11 to add to
+    // limb 11.
+    let hf0 = h0 + vh20;
+    let hf1 = h1 + vh21;
+    let hf2 = h2 + vh22;
+    let u0 = c0 + hf0 * 15632u;
+    let v0 = u0 & 8191u;
+    let u1 = c1 + hf1 * 15632u;
+    let vt1 = (u0 >> 13u) + u1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + uf2;
+    let u2 = c2 + hf2 * 15632u + (hf0 << 10u);
+    let vt2 = (vt1 >> 13u) + u2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + uf3;
+    let u3 = c3 + h3 * 15632u + (hf1 << 10u);
+    let vt3 = (vt2 >> 13u) + u3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + uf4;
+    let u4 = c4 + h4 * 15632u + (hf2 << 10u);
+    let vt4 = (vt3 >> 13u) + u4;
     let v4 = vt4 & 8191u;
+    let u5 = c5 + h5 * 15632u + (h3 << 10u);
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
+    let u6 = c6 + h6 * 15632u + (h4 << 10u);
     let vt6 = (vt5 >> 13u) + u6;
     let v6 = vt6 & 8191u;
+    let u7 = c7 + h7x * 15632u + (h5 << 10u);
     let vt7 = (vt6 >> 13u) + u7;
     let v7 = vt7 & 8191u;
+    let u8 = c8 + h8x * 15632u + (h6 << 10u);
     let vt8 = (vt7 >> 13u) + u8;
     let v8 = vt8 & 8191u;
+    let u9 = c9 + h9 * 15632u + (h7x << 10u);
     let vt9 = (vt8 >> 13u) + u9;
     let v9 = vt9 & 8191u;
+    let u10 = c10 + h10 * 15632u + (h8x << 10u);
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
     let v11 = vt10 >> 13u;
-    let r11t = vh0 + (v11 & 8191u);
-    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
-    let r11 = r11t & 8191u;
-    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
+    let j11 = vh11 + v11;
+    let r11 = j11 & 8191u;
+    let r12 = vh12 + (j11 >> 13u);
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh13 << 16u), vh14 | (vh15 << 16u), vh16 | (vh17 << 16u), vh18 | (vh19 << 16u));
 }
 
 // (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.
@@ -1103,25 +1147,25 @@ fn fe_beta_to_u256(a: Fe) -> U256 {
     let a17 = a[8] >> 16u;
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    let t0 = 1866610573u + a0 * 494u + a1 * 25069u + a2 * 14841u - a3 * 12253u - a4 * 7232u - a5 * 5135u + a6 * 21225u - a7 * 21811u - a8 * 29076u + a9 * 26935u - a10 * 17274u - a11 * 2056u - a12 * 31673u - a13 * 25850u - a14 * 15614u - a15 * 23538u + a16 * 27273u - a17 * 18283u - a18 * 17838u + a19 * 16615u;
-    let t1 = 1690210322u + a0 * 29077u - a1 * 24456u + a2 * 3155u + a3 * 26392u - a4 * 1563u - a5 * 25426u - a6 * 17043u - a7 * 21914u - a8 * 19115u - a9 * 28186u - a10 * 13064u - a11 * 2104u - a12 * 239u + a13 * 4272u - a14 * 3241u - a15 * 10095u + a16 * 5254u - a17 * 12923u - a18 * 26847u + a19 * 5959u + (t0 >> 16u);
+    let t0 = 1866545037u + a0 * 494u + a1 * 25069u + a2 * 14841u - a3 * 12253u - a4 * 7232u - a5 * 5135u + a6 * 21225u - a7 * 21811u - a8 * 29076u + a9 * 26935u - a10 * 17274u - a11 * 2056u - a12 * 31673u - a13 * 25850u - a14 * 15614u - a15 * 23538u + a16 * 27273u - a17 * 18283u - a18 * 17838u + a19 * 16615u;
+    let t1 = 1690210323u + a0 * 29077u - a1 * 24456u + a2 * 3155u + a3 * 26392u - a4 * 1563u - a5 * 25426u - a6 * 17043u - a7 * 21914u - a8 * 19115u - a9 * 28186u - a10 * 13064u - a11 * 2104u - a12 * 239u + a13 * 4272u - a14 * 3241u - a15 * 10095u + a16 * 5254u - a17 * 12923u - a18 * 26847u + a19 * 5959u + (t0 >> 16u);
     let w0 = (t0 & 0xffffu) | (t1 << 16u);
-    let t2 = 678456894u + a0 * 27688u + a1 * 7568u - a2 * 1608u - a3 * 2243u - a4 * 23389u + a5 * 27998u - a6 * 20689u - a7 * 9749u + a8 * 21497u + a9 * 7474u + a10 * 9699u + a11 * 26647u - a12 * 7280u + a13 * 2568u - a14 * 136u + a15 * 2841u + a16 * 7243u + a17 * 28694u - a18 * 17053u + a19 * 21019u + (t1 >> 16u);
-    let t3 = 1545197455u - a0 * 16071u + a1 * 11653u - a2 * 23630u + a3 * 16183u - a4 * 8472u - a5 * 2924u - a6 * 29268u + a7 * 30182u - a8 * 17603u - a9 * 21889u - a10 * 7258u - a11 * 15172u - a12 * 29437u + a13 * 23666u + a14 * 16705u + a15 * 8175u - a16 * 7837u + a17 * 25481u + a18 * 11779u + a19 * 22444u + (t2 >> 16u);
+    let t2 = 678391358u + a0 * 27688u + a1 * 7568u - a2 * 1608u - a3 * 2243u - a4 * 23389u + a5 * 27998u - a6 * 20689u - a7 * 9749u + a8 * 21497u + a9 * 7474u + a10 * 9699u + a11 * 26647u - a12 * 7280u + a13 * 2568u - a14 * 136u + a15 * 2841u + a16 * 7243u + a17 * 28694u - a18 * 17053u + a19 * 21019u + (t1 >> 16u);
+    let t3 = 1545131920u - a0 * 16071u + a1 * 11653u - a2 * 23630u + a3 * 16183u - a4 * 8472u - a5 * 2924u - a6 * 29268u + a7 * 30182u - a8 * 17603u - a9 * 21889u - a10 * 7258u - a11 * 15172u - a12 * 29437u + a13 * 23666u + a14 * 16705u + a15 * 8175u - a16 * 7837u + a17 * 25481u + a18 * 11779u + a19 * 22444u + (t2 >> 16u);
     let w1 = (t2 & 0xffffu) | (t3 << 16u);
-    let t4 = 2042733542u - a0 * 30314u - a1 * 18393u - a2 * 6735u + a3 * 5238u - a4 * 14361u - a5 * 9251u - a6 * 24941u + a7 * 20917u - a8 * 20803u - a9 * 26776u - a10 * 2736u - a11 * 907u - a12 * 26472u - a13 * 3680u + a14 * 2958u - a15 * 14296u + a16 * 1022u - a17 * 17364u - a18 * 29583u + a19 * 9664u + (t3 >> 16u);
-    let t5 = 1858045502u + a0 * 4854u - a1 * 20173u + a2 * 22277u - a3 * 25418u - a4 * 15729u - a5 * 9987u - a6 * 25732u + a7 * 29650u + a8 * 18999u - a9 * 10792u - a10 * 3347u - a11 * 24918u + a12 * 16271u - a13 * 11501u + a14 * 24116u - a15 * 32398u + a16 * 14597u - a17 * 24448u - a18 * 2170u - a19 * 20082u + (t4 >> 16u);
+    let t4 = 2042668007u - a0 * 30314u - a1 * 18393u - a2 * 6735u + a3 * 5238u - a4 * 14361u - a5 * 9251u - a6 * 24941u + a7 * 20917u - a8 * 20803u - a9 * 26776u - a10 * 2736u - a11 * 907u - a12 * 26472u - a13 * 3680u + a14 * 2958u - a15 * 14296u + a16 * 1022u - a17 * 17364u - a18 * 29583u + a19 * 9664u + (t3 >> 16u);
+    let t5 = 1858045503u + a0 * 4854u - a1 * 20173u + a2 * 22277u - a3 * 25418u - a4 * 15729u - a5 * 9987u - a6 * 25732u + a7 * 29650u + a8 * 18999u - a9 * 10792u - a10 * 3347u - a11 * 24918u + a12 * 16271u - a13 * 11501u + a14 * 24116u - a15 * 32398u + a16 * 14597u - a17 * 24448u - a18 * 2170u - a19 * 20082u + (t4 >> 16u);
     let w2 = (t4 & 0xffffu) | (t5 << 16u);
     let t6 = 1220448576u + a0 * 18805u - a1 * 23969u - a2 * 10714u - a3 * 13599u + a4 * 5015u - a5 * 10158u + a6 * 15136u - a7 * 3217u - a8 * 4486u + a9 * 18759u - a10 * 9541u + a11 * 24158u - a12 * 19499u - a13 * 22542u + a14 * 14946u + a15 * 19399u - a16 * 12242u - a17 * 14559u + a18 * 5136u - a19 * 271u + (t5 >> 16u);
     let t7 = 1822078785u - a0 * 25360u + a1 * 2351u - a2 * 11188u + a3 * 31429u - a4 * 26276u - a5 * 32141u + a6 * 23306u + a7 * 18276u + a8 * 32366u - a9 * 16945u - a10 * 5847u + a11 * 6999u - a12 * 5172u + a13 * 30331u + a14 * 21758u - a15 * 14516u - a16 * 30343u + a17 * 6662u - a18 * 18204u - a19 * 32126u + (t6 >> 16u);
     let w3 = (t6 & 0xffffu) | (t7 << 16u);
-    let t8 = 1139643237u + a0 * 13546u + a1 * 13214u - a2 * 16090u - a3 * 17783u + a4 * 12121u + a5 * 4908u + a6 * 28750u - a7 * 13471u + a8 * 10476u - a9 * 28722u - a10 * 18502u + a11 * 15653u - a12 * 23701u + a13 * 23929u + a14 * 11983u - a15 * 5472u - a16 * 1814u + a17 * 12591u - a18 * 7359u + a19 * 5917u + (t7 >> 16u);
-    let t9 = 2341059602u - a0 * 21452u - a1 * 31075u - a2 * 22924u + a3 * 30757u - a4 * 26799u + a5 * 9707u + a6 * 25189u - a7 * 20982u + a8 * 14700u - a9 * 31458u - a10 * 19974u + a11 * 14071u - a12 * 6235u - a13 * 27539u - a14 * 21585u - a15 * 6694u + a16 * 15700u + a17 * 32541u - a18 * 23002u - a19 * 17304u + (t8 >> 16u);
+    let t8 = 1139577701u + a0 * 13546u + a1 * 13214u - a2 * 16090u - a3 * 17783u + a4 * 12121u + a5 * 4908u + a6 * 28750u - a7 * 13471u + a8 * 10476u - a9 * 28722u - a10 * 18502u + a11 * 15653u - a12 * 23701u + a13 * 23929u + a14 * 11983u - a15 * 5472u - a16 * 1814u + a17 * 12591u - a18 * 7359u + a19 * 5917u + (t7 >> 16u);
+    let t9 = 2341059603u - a0 * 21452u - a1 * 31075u - a2 * 22924u + a3 * 30757u - a4 * 26799u + a5 * 9707u + a6 * 25189u - a7 * 20982u + a8 * 14700u - a9 * 31458u - a10 * 19974u + a11 * 14071u - a12 * 6235u - a13 * 27539u - a14 * 21585u - a15 * 6694u + a16 * 15700u + a17 * 32541u - a18 * 23002u - a19 * 17304u + (t8 >> 16u);
     let w4 = (t8 & 0xffffu) | (t9 << 16u);
-    let t10 = 1775531126u + a0 * 18335u - a1 * 10873u - a2 * 12076u + a3 * 29902u - a4 * 12539u - a5 * 27926u + a6 * 17597u - a7 * 21427u - a8 * 27199u + a9 * 10030u - a10 * 20316u + a11 * 30271u - a12 * 6433u - a13 * 8971u - a14 * 28018u - a15 * 19082u - a16 * 17221u + a17 * 26538u + a18 * 20452u + a19 * 29893u + (t9 >> 16u);
-    let t11 = 1256560171u + a0 * 28260u - a1 * 30476u + a2 * 31409u + a3 * 6682u + a4 * 20122u + a5 * 14817u + a6 * 4701u - a7 * 22376u - a8 * 2678u + a9 * 12984u + a10 * 1254u - a11 * 18924u - a12 * 28984u - a13 * 804u + a14 * 31647u - a15 * 11694u + a16 * 13999u - a17 * 10345u - a18 * 4875u - a19 * 22020u + (t10 >> 16u);
+    let t10 = 1775465590u + a0 * 18335u - a1 * 10873u - a2 * 12076u + a3 * 29902u - a4 * 12539u - a5 * 27926u + a6 * 17597u - a7 * 21427u - a8 * 27199u + a9 * 10030u - a10 * 20316u + a11 * 30271u - a12 * 6433u - a13 * 8971u - a14 * 28018u - a15 * 19082u - a16 * 17221u + a17 * 26538u + a18 * 20452u + a19 * 29893u + (t9 >> 16u);
+    let t11 = 1256494636u + a0 * 28260u - a1 * 30476u + a2 * 31409u + a3 * 6682u + a4 * 20122u + a5 * 14817u + a6 * 4701u - a7 * 22376u - a8 * 2678u + a9 * 12984u + a10 * 1254u - a11 * 18924u - a12 * 28984u - a13 * 804u + a14 * 31647u - a15 * 11694u + a16 * 13999u - a17 * 10345u - a18 * 4875u - a19 * 22020u + (t10 >> 16u);
     let w5 = (t10 & 0xffffu) | (t11 << 16u);
-    let t12 = 1245623578u + a0 * 1808u + a1 * 3533u - a2 * 28386u - a3 * 12458u - a4 * 15549u + a5 * 27091u + a6 * 26428u - a7 * 32180u + a8 * 29971u + a9 * 24241u + a10 * 9815u - a11 * 8035u - a12 * 26941u + a13 * 20953u + a14 * 8091u + a15 * 28532u + a16 * 31306u + a17 * 18134u - a18 * 17677u + a19 * 23967u + (t11 >> 16u);
+    let t12 = 1245623579u + a0 * 1808u + a1 * 3533u - a2 * 28386u - a3 * 12458u - a4 * 15549u + a5 * 27091u + a6 * 26428u - a7 * 32180u + a8 * 29971u + a9 * 24241u + a10 * 9815u - a11 * 8035u - a12 * 26941u + a13 * 20953u + a14 * 8091u + a15 * 28532u + a16 * 31306u + a17 * 18134u - a18 * 17677u + a19 * 23967u + (t11 >> 16u);
     let t13 = 526366145u + a0 * 25980u - a1 * 32542u + a2 * 16826u + a3 * 12836u + a4 * 31211u + a5 * 22632u + a6 * 3386u + a7 * 19688u - a8 * 4023u + a9 * 11938u + a10 * 19414u - a11 * 15157u + a12 * 23572u + a13 * 29400u + a14 * 2619u + a15 * 25587u + a16 * 28142u - a17 * 12471u + a18 * 10459u + a19 * 22366u + (t12 >> 16u);
     let w6 = (t12 & 0xffffu) | (t13 << 16u);
     let t14 = 1758584992u + a0 * 27179u + a1 * 27824u - a2 * 4068u - a3 * 30665u - a4 * 6588u - a5 * 28867u - a6 * 21747u - a7 * 24153u - a8 * 5731u - a9 * 25079u + a10 * 9684u - a11 * 30341u + a12 * 22681u + a13 * 11138u + a14 * 20059u + a15 * 24903u - a16 * 4994u - a17 * 12866u - a18 * 17943u + a19 * 9499u + (t13 >> 16u);
@@ -1158,7 +1202,7 @@ fn fe_top_word(a: Fe) -> u32 {
 // The top words of BETA * a and BETA^2 * a: each in lo ..= lo + BETA_TOP_WIDTHS (mod 2^32),
 // for the lo returned, without the multiplication: from frac(BETA * a / p) to 32 bits, as
 // the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.
-const BETA_TOP_WIDTHS = vec2<u32>(63827u, 63831u);
+const BETA_TOP_WIDTHS = vec2<u32>(63826u, 63830u);
 fn fe_beta_top_words(a: Fe) -> vec2<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1182,7 +1226,7 @@ fn fe_beta_top_words(a: Fe) -> vec2<u32> {
     let a19 = a[9] >> 16u;
     let s = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
     let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);
-    return vec2<u32>(s - 1u, ~(top + s) - 63830u);
+    return vec2<u32>(s - 1u, ~(top + s) - 63829u);
 }
 
 // fe_beta_top_words to 48 bits of each fraction: ranges lo ..= lo + BETA_TOP_FINE_WIDTHS.
@@ -1216,7 +1260,7 @@ fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-6 y / p)), whose top 6 bits
 // the low 6 bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_6[m] (mod 2^32).
-const SUFFIX_FRAC_WIDTHS_6 = vec3<u32>(16u, 86483u, 86500u);
+const SUFFIX_FRAC_WIDTHS_6 = vec3<u32>(16u, 86482u, 86499u);
 fn fe_suffix_fracs_6(a: Fe) -> vec3<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1240,7 +1284,7 @@ fn fe_suffix_fracs_6(a: Fe) -> vec3<u32> {
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0xc4000000u + a18 * 0x10u + a19 * 0x20000u;
     let s1 = a0 * 0x39eba5a8u + a1 * 0x74b515b2u + a2 * 0xa2b657c0u + a3 * 0xcaf80e20u + a4 * 0x1c41b99u + a5 * 0x8373223cu + a6 * 0x64479eacu + a7 * 0xf3d58686u + a8 * 0xb0d0d3a6u + a9 * 0x1a74ce78u + a10 * 0x99cf0497u + a11 * 0xe092ea25u + a12 * 0x5d44bd62u + a13 * 0x97ac4caeu + a14 * 0x8995c139u + a15 * 0xb8272d85u + a16 * 0xe5b0a3b1u + a17 * 0x14763f36u + a18 * 0xc7e6dee7u + a19 * 0xdbdcf494u;
-    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 86500u);
+    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 86499u);
 }
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-11 y / p)), whose top 11 bits

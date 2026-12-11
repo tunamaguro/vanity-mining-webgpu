@@ -27,10 +27,13 @@ pub const MASK: u64 = (1 << BITS) - 1;
 const FOLD_LOW: u64 = 16 * 977;
 const FOLD_SHIFT: u32 = 10;
 
-/// Where the carry runs of the high columns 20..38 start (see [`carry`]), counted from column 20.
-const HIGH_RUNS: [usize; 2] = [0, 10];
-/// The limb where the second carry splits: limbs FOLD_SPLIT..21 are carried first, then what is
-/// above 2^260 is folded into the low limbs, then limbs 0..FOLD_SPLIT - 1 are carried.
+/// Where fe_mul_wide's carry runs of the high columns 20..38 start (see [`carry`]), counted
+/// from column 20. Limbs FOLD_SPLIT and up of the reduction take h9 and up, which the second run
+/// makes on its own, so they do not wait for the first run.
+const WIDE_HIGH_RUNS: [usize; 2] = [0, 7];
+/// The limb where the carry of the reduction splits: limbs FOLD_SPLIT..21 are carried first,
+/// then what is above 2^260 is folded into the low limbs, then limbs 0..FOLD_SPLIT - 1 are
+/// carried.
 const FOLD_SPLIT: usize = 11;
 
 /// Words of an Fe: two limbs of up to 16 bits each.
@@ -64,12 +67,15 @@ const HEADER: &str = "\
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
 // multiplied by 15632 and added 20 limbs lower, and shifted left by 10 and added 18 limbs
-// lower, twice. The first carry runs in two independent stretches whose carry-outs are added
-// afterwards, so no chain of dependent instructions runs across all the limbs. The second
-// carries the upper limbs first, folds what passed 2^260 into the lower limbs, and then carries
-// those, so nothing is left above 2^260 for a third fold. fe_mul gets the
-// columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
-// a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
+// lower. The columns from 20 up become limbs h0..h19 first: in fe_mul and fe_sqr, each keeps
+// its low 13 bits and takes what is above 13 bits in the column below, with no chain of
+// carries (h1..h19 can pass 13 bits); fe_mul_wide's columns are too large for that, so they
+// are carried, in two independent runs. Then limbs 11..21 are carried first, and what they carry
+// past 2^260 is added to h0..h2 before those are folded into limbs 0..4, so that one carry of
+// limbs 0..10 takes both folds and nothing is left above 2^260. fe_mul gets the columns with one
+// level of Karatsuba (300 partial products instead of 400). fe_sqr needs a_i * a_j only once
+// for both a_i * a_j and a_j * a_i, and gets those cross terms with one level of Karatsuba too:
+// 165 partial products instead of 210. fe_add and fe_sub add or subtract whole words, two
 // limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
 // half of a word borrows from the other), then pass every limb's carry one limb up, still on
 // the words: a few masks and shifts move both carries of a word at once.
@@ -228,6 +234,37 @@ fn ret(b: &mut Body, limbs: &[V]) {
     let _ = writeln!(b.out, "    return Fe({});", words.join(", "));
 }
 
+/// The 10 limbs of the sum of the low and the high half (limbs 0..9 and 10..19, up to `x`'s
+/// bounds) of the Fe called `word`, added on the packed words: no half of a word passes 2^16, so
+/// 5 additions make all 10 limbs, which unpack like any other limbs.
+fn packed_half_sum(b: &mut Body, word: &str, x: &[V]) -> Vec<V> {
+    const H: usize = N / 2;
+    let mut limbs = Vec::new();
+    for w in 0..H / 2 {
+        let sum = format!("s{word}{w}");
+        let _ = writeln!(
+            b.out,
+            "    let {sum} = {word}[{w}] + {word}[{}];",
+            w + H / 2
+        );
+        for half in 0..2 {
+            let k = 2 * w + half;
+            let max = x[k].max + x[H + k].max;
+            assert!(
+                max <= 0xffff,
+                "the halves of {sum} can carry into each other"
+            );
+            let e = if half == 0 {
+                format!("{sum} & 0xffffu")
+            } else {
+                format!("{sum} >> 16u")
+            };
+            limbs.push(b.bind(format!("{sum}_{half}"), V { e, max }));
+        }
+    }
+    limbs
+}
+
 /// The 39 column sums of a · b (the schoolbook columns c_k = sum of a_i · b_j over i + j = k),
 /// with one level of Karatsuba: with a = a0 + a1 · 2^130
 /// (limbs 0..9 and 10..19) and b the same,
@@ -239,39 +276,12 @@ fn ret(b: &mut Body, limbs: &[V]) {
 /// they are only used for z1, whose columns cannot, so they are taken mod 2^32 (u32 arithmetic
 /// wraps) and z1 still comes out exact.
 ///
-/// The sums a0 + a1 and b0 + b1 are added on the packed words: no half of a word passes 2^16,
-/// so 5 additions make all 10 limbs of a sum, which unpack like any other limbs.
+/// The sums a0 + a1 and b0 + b1 are added on the packed words (see [`packed_half_sum`]).
 fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V])) -> Vec<V> {
     const H: usize = N / 2;
-    let packed_sum = |b: &mut Body, word: &str, x: &[V]| -> Vec<V> {
-        let mut limbs = Vec::new();
-        for w in 0..H / 2 {
-            let sum = format!("s{word}{w}");
-            let _ = writeln!(
-                b.out,
-                "    let {sum} = {word}[{w}] + {word}[{}];",
-                w + H / 2
-            );
-            for half in 0..2 {
-                let k = 2 * w + half;
-                let max = x[k].max + x[H + k].max;
-                assert!(
-                    max <= 0xffff,
-                    "the halves of {sum} can carry into each other"
-                );
-                let e = if half == 0 {
-                    format!("{sum} & 0xffffu")
-                } else {
-                    format!("{sum} >> 16u")
-                };
-                limbs.push(b.bind(format!("{sum}_{half}"), V { e, max }));
-            }
-        }
-        limbs
-    };
     b.comment("Karatsuba: a0 + a1 and b0 + b1.");
-    let sx = packed_sum(b, xa, x);
-    let sy = packed_sum(b, yb, y);
+    let sx = packed_half_sum(b, xa, x);
+    let sy = packed_half_sum(b, yb, y);
     let column = |x: &[V], y: &[V], k: usize| -> V {
         let terms: Vec<V> = (0..H)
             .filter(|&i| k >= i && k - i < H)
@@ -335,45 +345,116 @@ fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V]))
         .collect()
 }
 
-/// The 39 column sums of a · a: a_i · a_j and a_j · a_i once, the sum of those doubled, and
-/// a_i · a_i.
+/// The 39 column sums of a · a: c_k = 2 q_k (+ a_(k/2)² for even k), where q_k is the sum of
+/// a_i · a_j over i < j, i + j = k. Not with doubled limbs (2 a_i · a_j): through DXC, the UHD
+/// 770 ran such an fe_sqr at a third of the speed of this one, slower than fe_mul.
 ///
-/// Not with doubled limbs (2 a_i · a_j): through DXC, the UHD 770 ran such an fe_sqr at a third
-/// of the speed of this one, slower than fe_mul.
-fn sqr_columns(b: &mut Body, x: &[V]) -> Vec<V> {
-    b.comment("The 39 columns.");
-    (0..2 * N - 1)
-        .map(|k| {
-            let mut twice = Vec::new();
-            let mut square = None;
-            for i in 0..N {
-                let Some(j) = k.checked_sub(i) else { continue };
-                if j < i || j >= N {
-                    continue;
-                }
-                if i == j {
-                    square = Some(mul(&x[i], &x[i]));
-                } else {
-                    twice.push(mul(&x[i], &x[j]));
-                }
+/// The cross terms q take one level of Karatsuba. With x = limbs 0..9, y = limbs 10..19 and
+/// s = x + y, and every sum over i < j < 10 with i + j = k,
+///
+///     L_k = sum of x_i · x_j,  H_k = sum of y_i · y_j,
+///     T_k = sum of s_i · s_j, plus x_(k/2) · y_(k/2) for even k,
+///     M_k = T_k - L_k - H_k = sum of x_i · y_j over all i + j = k (i = j too),
+///     q_k = L_k + M_(k-10) + H_(k-20),
+///
+/// so 3 · 45 + 10 + 20 = 165 partial products instead of 210. M can wrap mod 2^32 on the way;
+/// q cannot pass 2^32, so it comes out exact. q_(k+10) and q_(k+20) share L_(k+10) - H_k.
+///
+/// An earlier Karatsuba fe_sqr (squaring the halves and their sum, PR #11) slowed the search on
+/// the UHD 770 by about 30%; this one keeps the squares apart and doubles only the cross terms.
+fn sqr_columns(b: &mut Body, (xa, x): (&str, &[V])) -> Vec<V> {
+    const H: usize = N / 2;
+    b.comment("Karatsuba on the cross terms: s = a0 + a1.");
+    let s = packed_half_sum(b, xa, x);
+    let (lo, hi) = x.split_at(H);
+    let pairs = |z: &[V], k: usize| -> Vec<V> {
+        (0..H)
+            .filter(|&i| k >= i && i < k - i && k - i < H)
+            .map(|i| mul(&z[i], &z[k - i]))
+            .collect()
+    };
+    // The bound of q_k, over the whole 20 limbs.
+    let q_max = |k: usize| -> u64 {
+        (0..N)
+            .filter(|&i| k >= i && i < k - i && k - i < N)
+            .map(|i| x[i].max * x[k - i].max)
+            .sum()
+    };
+    let sum = |b: &mut Body, name: String, terms: &[V]| -> Option<V> {
+        (!terms.is_empty()).then(|| b.bind(name, add(terms)))
+    };
+    // L_k, H_k and T_k, for k < 19.
+    let parts = |b: &mut Body, k: usize| -> (Option<V>, Option<V>, Option<V>) {
+        if k >= 2 * H - 1 {
+            return (None, None, None);
+        }
+        let l = sum(b, format!("lo{k}"), &pairs(lo, k));
+        let h = sum(b, format!("hi{k}"), &pairs(hi, k));
+        let mut t = pairs(&s, k);
+        if k.is_multiple_of(2) {
+            t.push(mul(&lo[k / 2], &hi[k / 2]));
+        }
+        let t = (!t.is_empty()).then(|| b.bind_wrapping(format!("mid{k}"), add(&t)));
+        (l, h, t)
+    };
+    // q_k from terms to add and to take away: exact, although the terms may have wrapped.
+    let q = |b: &mut Body, k: usize, plus: &[&Option<V>], minus: &[&Option<V>]| -> Option<V> {
+        let names = |vs: &[&Option<V>]| -> Vec<String> {
+            vs.iter()
+                .filter_map(|v| v.as_ref())
+                .map(|v| v.e.clone())
+                .collect()
+        };
+        let (plus, minus) = (names(plus), names(minus));
+        if plus.is_empty() {
+            assert!(minus.is_empty());
+            return None;
+        }
+        let e = std::iter::once(plus.join(" + "))
+            .chain(minus)
+            .collect::<Vec<_>>()
+            .join(" - ");
+        Some(b.bind(format!("q{k}"), V { e, max: q_max(k) }))
+    };
+    let mut c: Vec<Option<V>> = vec![None; 2 * N - 1];
+    let mut column = |b: &mut Body, k: usize, qk: &Option<V>| {
+        if k >= 2 * N - 1 {
+            return;
+        }
+        let mut terms: Vec<V> = qk.iter().map(|q| shl(q, 1)).collect();
+        if k.is_multiple_of(2) {
+            terms.push(mul(&x[k / 2], &x[k / 2]));
+        }
+        c[k] = Some(b.bind(format!("c{k}"), add(&terms)));
+    };
+    b.comment(
+        "For k = 0..9: L, H and T of k and k + 10, then columns k, k + 30, k + 10 and k + 20.",
+    );
+    for k in 0..H {
+        let (l0, h0, t0) = parts(b, k);
+        column(b, k, &l0);
+        let (l1, h1, t1) = parts(b, k + H);
+        column(b, k + 3 * H, &h1);
+        // q_(k+10) = T_k - L_k + L_(k+10) - H_k, q_(k+20) = T_(k+10) - H_(k+10) - L_(k+10) + H_k.
+        let (q1, q2) = match (&l1, &h0) {
+            (Some(l), Some(h)) => {
+                let e = format!("{} - {}", l.e, h.e);
+                let d = Some(b.bind_wrapping(format!("d{k}"), V { e, max: 0 }));
+                (
+                    q(b, k + H, &[&t0, &d], &[&l0]),
+                    q(b, k + 2 * H, &[&t1], &[&h1, &d]),
+                )
             }
-            let mut terms = Vec::new();
-            if !twice.is_empty() {
-                let sum = add(&twice);
-                // A lone product needs parentheses before the shift.
-                let sum = if twice.len() == 1 {
-                    V {
-                        e: format!("({})", sum.e),
-                        max: sum.max,
-                    }
-                } else {
-                    sum
-                };
-                terms.push(shl(&sum, 1));
-            }
-            terms.extend(square);
-            b.bind(format!("c{k}"), add(&terms))
-        })
+            _ => (
+                q(b, k + H, &[&t0, &l1], &[&l0, &h0]),
+                q(b, k + 2 * H, &[&t1, &h0], &[&l1, &h1]),
+            ),
+        };
+        column(b, k + H, &q1);
+        column(b, k + 2 * H, &q2);
+    }
+    c.into_iter()
+        .map(|c| c.expect("every column of the square"))
         .collect()
 }
 
@@ -383,115 +464,142 @@ fn sqr_columns(b: &mut Body, x: &[V]) -> Vec<V> {
 /// second), so those two limbs can end up a little over 13 bits. Returns `c.len() + 1` limbs: the
 /// last one is what is carried out of the top.
 fn carry(b: &mut Body, c: &[V], starts: &[usize], name: &str) -> Vec<V> {
-    let n = c.len();
+    carry_with(b, c.len(), starts, (name, 0), |_, k| c[k].clone())
+}
+
+/// [`carry`] of `n` columns that `column` makes only when the carry gets to them, with the limbs
+/// named from `first` on.
+fn carry_with(
+    b: &mut Body,
+    n: usize,
+    starts: &[usize],
+    (name, first): (&str, usize),
+    mut column: impl FnMut(&mut Body, usize) -> V,
+) -> Vec<V> {
     let mut limbs: Vec<V> = Vec::with_capacity(n + 1);
     let mut carries = Vec::new();
     for (r, &s) in starts.iter().enumerate() {
         let end = starts.get(r + 1).copied().unwrap_or(n);
-        let mut t = c[s].clone();
-        for (k, column) in c.iter().enumerate().take(end).skip(s) {
+        let mut t = column(b, s);
+        for k in s..end {
             if k > s {
-                t = b.bind(format!("{name}t{k}"), add(&[shr(&t, BITS), column.clone()]));
+                let c = column(b, k);
+                t = b.bind(format!("{name}t{}", first + k), add(&[shr(&t, BITS), c]));
             }
-            limbs.push(b.bind(format!("{name}{k}"), mask(&t)));
+            limbs.push(b.bind(format!("{name}{}", first + k), mask(&t)));
         }
         carries.push(shr(&t, BITS));
     }
     let top = carries.pop().expect("at least one run");
     for (r, out) in carries.into_iter().enumerate() {
         let s = starts[r + 1];
-        let out = b.bind(format!("{name}c{s}"), out);
-        limbs[s] = b.bind(format!("{name}{s}x"), add(&[limbs[s].clone(), mask(&out)]));
+        let out = b.bind(format!("{name}c{}", first + s), out);
+        limbs[s] = b.bind(
+            format!("{name}{}x", first + s),
+            add(&[limbs[s].clone(), mask(&out)]),
+        );
         limbs[s + 1] = b.bind(
-            format!("{name}{}x", s + 1),
+            format!("{name}{}x", first + s + 1),
             add(&[limbs[s + 1].clone(), shr(&out, BITS)]),
         );
     }
-    limbs.push(b.bind(format!("{name}{n}"), top));
+    limbs.push(b.bind(format!("{name}{}", first + n), top));
     limbs
 }
 
+/// How [`reduce`] makes limbs h0..h19 (2^260 and up) of the columns 20..38.
+#[derive(Clone, Copy)]
+enum High {
+    /// h_i is the low 13 bits of column 20 + i plus what is above 13 bits in column 19 + i
+    /// (column 19 stays whole, below 2^260): no chain of carries, but h1..h19 pass 13 bits.
+    Loose,
+    /// Column 19's bits above its low 13 go into column 20, and columns 20..38 are carried, in
+    /// runs that start at these (see [`carry`]).
+    Carried(&'static [usize]),
+}
+
 /// From the 39 column sums to the limbs of the product mod p.
-fn reduce(b: &mut Body, c: &[V]) -> Vec<V> {
-    b.comment("Column 19 keeps its low 13 bits; the rest goes up into column 20.");
-    let c19 = b.bind("c19t", c[N - 1].clone());
-    let low19 = b.bind("l19", mask(&c19));
-    let mut high: Vec<V> = c[N..].to_vec();
-    high[0] = b.bind("c20t", add(&[high[0].clone(), shr(&c19, BITS)]));
-    b.comment("Carry columns 20..38 into 13-bit limbs h0..h18 (2^260 and up), and h19 above.");
-    let h = carry(b, &high, &HIGH_RUNS, "h");
-
-    b.comment("Fold h0..h19 into the low columns, which are not carried yet.");
-    let u: Vec<V> = (0..N + 2)
-        .map(|k| {
-            let mut terms = Vec::new();
-            if k < N {
-                terms.push(if k == N - 1 {
-                    low19.clone()
-                } else {
-                    c[k].clone()
-                });
-                terms.push(mul(&h[k], &lit(FOLD_LOW)));
-            }
-            if k >= 2 {
-                terms.push(shl(&h[k - 2], FOLD_SHIFT));
-            }
-            b.bind(format!("u{k}"), add(&terms))
-        })
-        .collect();
-
-    // The second carry, in two runs. The upper one goes first: what it carries past 2^260 is
-    // folded into u0..u4 before the lower run starts, so that run carries the fold too, and
-    // nothing is left above 2^260 to fold a third time.
+fn reduce(b: &mut Body, c: &[V], high: High) -> Vec<V> {
+    let (h, c19) = match high {
+        High::Loose => {
+            b.comment(
+                "h_i: the low 13 bits of column 20 + i and the rest of column 19 + i (2^260 and up).\n\
+                 Column 19 stays whole.",
+            );
+            let h: Vec<V> = (0..N)
+                .map(|i| {
+                    let mut terms = Vec::new();
+                    if N + i < 2 * N - 1 {
+                        terms.push(mask(&c[N + i]));
+                    }
+                    if i > 0 {
+                        terms.push(shr(&c[N - 1 + i], BITS));
+                    }
+                    b.bind(format!("h{i}"), add(&terms))
+                })
+                .collect();
+            (h, c[N - 1].clone())
+        }
+        High::Carried(runs) => {
+            b.comment("Column 19 keeps its low 13 bits; the rest goes up into column 20.");
+            let c19 = b.bind("c19t", c[N - 1].clone());
+            let low19 = b.bind("l19", mask(&c19));
+            let mut high: Vec<V> = c[N..].to_vec();
+            high[0] = b.bind("c20t", add(&[high[0].clone(), shr(&c19, BITS)]));
+            b.comment(
+                "Carry columns 20..38 into 13-bit limbs h0..h18 (2^260 and up), and h19 above.",
+            );
+            (carry(b, &high, runs, "h"), low19)
+        }
+    };
+    // Limb k before the carry: column k, h_k · 15632 and h_(k-2) · 2^10.
+    let fold = |b: &mut Body, k: usize, h: &[V]| -> V {
+        let mut terms = Vec::new();
+        if k + 1 < N {
+            terms.push(c[k].clone());
+        } else if k + 1 == N {
+            terms.push(c19.clone());
+        }
+        if k < N {
+            terms.push(mul(&h[k], &lit(FOLD_LOW)));
+        }
+        if k >= 2 {
+            terms.push(shl(&h[k - 2], FOLD_SHIFT));
+        }
+        b.bind(format!("u{k}"), add(&terms))
+    };
     let s = FOLD_SPLIT;
     b.comment(&format!(
-        "Carry limbs {s}..{} first: vh0..vh{}, and vh{} above them.\nvh{} and up are 2^260 and up.",
+        "Fold h into limbs {s}..{} and carry them: vh{s}..vh{}, and vh{} above them.\n\
+         vh{N} and up are 2^260 and up.",
         N + 1,
-        N + 1 - s,
-        N + 2 - s,
-        N - s
+        N + 1,
+        N + 2
     ));
-    let upper = carry(b, &u[s..], &[0], "vh");
-    b.comment("Fold what is above 2^260 into u0..u4.");
-    let top = &upper[N - s..];
-    let mut low: Vec<V> = u[..s].to_vec();
-    for (k, h) in top.iter().enumerate() {
-        low[k] = add(&[low[k].clone(), mul(h, &lit(FOLD_LOW))]);
-        low[k + 2] = add(&[low[k + 2].clone(), shl(h, FOLD_SHIFT)]);
-    }
-    let low: Vec<V> = low
-        .into_iter()
-        .enumerate()
-        .map(|(k, l)| {
-            if k < top.len() + 2 {
-                b.bind(format!("uf{k}"), l)
-            } else {
-                l
-            }
-        })
-        .collect();
+    let upper = carry_with(b, N + 2 - s, &[0], ("vh", s), |b, k| fold(b, s + k, &h));
     b.comment(&format!(
-        "Then limbs 0..{}: v0..v{}, and v{s} to add to limbs {s} and {}.",
+        "Add vh{N}..vh{} to h0..h2, fold into limbs 0..{} and carry them: v0..v{}, and v{s} to add to\n\
+         limb {s}.",
+        N + 2,
         s - 1,
-        s - 1,
-        s + 1
+        s - 1
     ));
-    let lower = carry(b, &low, &[0], "v");
-    let out = &lower[s];
-    let mut r: Vec<V> = lower[..s].to_vec();
-    r.push(add(&[upper[0].clone(), mask(out)]));
-    r.push(add(&[upper[1].clone(), shr(out, BITS)]));
-    r.extend_from_slice(&upper[2..N - s]);
-
-    // Limb s now has up to 14 bits (its own 13 and the low bits of the carry). Carrying it on
-    // into the next limb keeps every limb near 13 bits, which is what leaves room for
+    let mut hf = h.clone();
+    for (k, top) in upper[N - s..].iter().enumerate() {
+        hf[k] = b.bind(format!("hf{k}"), add(&[h[k].clone(), top.clone()]));
+    }
+    let lower = carry_with(b, s, &[0], ("v", 0), |b, k| fold(b, k, &hf));
+    // Limb s gets the carry out of the lower limbs, and passes its own carry on into the next
+    // limb at once: that keeps every limb near 13 bits, which is what leaves room for
     // fe_mul_wide's wider operand.
-    let t = b.bind(format!("r{s}t"), r[s].clone());
-    r[s + 1] = b.bind(
+    let j = b.bind(format!("j{s}"), add(&[upper[0].clone(), lower[s].clone()]));
+    let mut r: Vec<V> = lower[..s].to_vec();
+    r.push(b.bind(format!("r{s}"), mask(&j)));
+    r.push(b.bind(
         format!("r{}", s + 1),
-        add(&[r[s + 1].clone(), shr(&t, BITS)]),
-    );
-    r[s] = b.bind(format!("r{s}"), mask(&t));
+        add(&[upper[1].clone(), shr(&j, BITS)]),
+    ));
+    r.extend_from_slice(&upper[2..N - s]);
     r
 }
 
@@ -636,7 +744,7 @@ fn fe_mul(bounds: &[u64; N]) -> Generated {
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", bounds);
     let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
-    let r = reduce(&mut b, &c);
+    let r = reduce(&mut b, &c, High::Loose);
     ret(&mut b, &r);
     Generated {
         wgsl: format!(
@@ -650,8 +758,8 @@ fn fe_mul(bounds: &[u64; N]) -> Generated {
 fn fe_sqr(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
-    let c = sqr_columns(&mut b, &x);
-    let r = reduce(&mut b, &c);
+    let c = sqr_columns(&mut b, ("a", &x));
+    let r = reduce(&mut b, &c, High::Loose);
     ret(&mut b, &r);
     Generated {
         wgsl: format!(
@@ -1274,7 +1382,7 @@ fn fe_mul_wide(bounds: &[u64; N]) -> Generated {
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", &wide_bounds(bounds));
     let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
-    let r = reduce(&mut b, &c);
+    let r = reduce(&mut b, &c, High::Carried(&WIDE_HIGH_RUNS));
     ret(&mut b, &r);
     Generated {
         wgsl: format!(
