@@ -415,12 +415,12 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
                                 return starts_in_range;
                             }
                             format!(
-                                "{starts_in_range} || lo - {:#010x}u <= {:#010x}u",
+                                "({starts_in_range}) | (lo - {:#010x}u <= {:#010x}u)",
                                 c.value, !c.mask
                             )
                         })
                         .collect();
-                    tests.push(format!("({})", any.join(" || ")));
+                    tests.push(format!("({})", any.join(" | ")));
                 }
             }
         }
@@ -429,14 +429,10 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
             let _ = writeln!(w, "}}");
             return;
         }
-        groups.push(tests.join(" && "));
+        groups.push(format!("({})", tests.join(" & ")));
     }
-    for group in groups {
-        let _ = writeln!(w, "    if {group} {{");
-        let _ = writeln!(w, "        return true;");
-        let _ = writeln!(w, "    }}");
-    }
-    let _ = writeln!(w, "    return false;");
+    // One expression without branches: `|` and `&` do not short-circuit.
+    let _ = writeln!(w, "    return {};", groups.join("\n        | "));
     let _ = writeln!(w, "}}");
 }
 
