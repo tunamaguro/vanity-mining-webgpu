@@ -81,9 +81,9 @@ fn faster_with_larger_batches() {
     for clock in [steady, jump, ramp] {
         let device = Device {
             rate: |batch| match batch {
-                32 => 18.5e9,
                 64 => 20.5e9,
-                128 => 21.5e9,
+                96 => 21.1e9,
+                128 => 21.6e9,
                 _ => 13e9,
             },
             clock,
@@ -91,12 +91,12 @@ fn faster_with_larger_batches() {
         };
         let mut tuner = BatchTuner::new(THREADS, TARGET, long());
         let (switches, settled) = run(&device, &mut tuner, 80.0);
-        assert_eq!(switches, [64, 128, MAX_TUNED_BATCH, 128]);
+        assert_eq!(switches, [96, 128, MAX_TUNED_BATCH, 128]);
         assert_eq!(tuner.batch(), 128);
         let settled = settled.expect("settles");
         assert!(settled < 40.0, "settled after {settled} s");
         let batches: Vec<u32> = tuner.timed().iter().map(|&(batch, _)| batch).collect();
-        assert_eq!(batches, [32, 64, 128, 256]);
+        assert_eq!(batches, [64, 96, 128, 256]);
         for &(batch, rate) in tuner.timed() {
             let expected = (device.rate)(batch);
             assert!(
@@ -117,22 +117,22 @@ fn stops_at_the_largest_batch() {
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 60.0);
-    assert_eq!(switches, [64, 128, MAX_TUNED_BATCH]);
+    assert_eq!(switches, [96, 128, MAX_TUNED_BATCH]);
     assert!(tuner.is_settled());
     assert_eq!(tuner.batch(), MAX_TUNED_BATCH);
 }
 
 #[test]
 fn back_to_the_default() {
-    // Like an Intel UHD 770: a little slower at 64, and one round at 128 would be too long.
+    // Like an Intel UHD 770: a little slower at 96, and one round at 128 would be too long.
     let device = Device {
-        rate: |batch| if batch == 32 { 245e6 } else { 238e6 },
+        rate: |batch| if batch == 64 { 240e6 } else { 236e6 },
         clock: jump,
         max_batch: 1024,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 20.0);
-    assert_eq!(switches, [64, 32]);
+    assert_eq!(switches, [96, DEFAULT_BATCH]);
     assert!(tuner.is_settled());
     assert_eq!(tuner.batch(), DEFAULT_BATCH);
 }
@@ -141,8 +141,8 @@ fn back_to_the_default() {
 fn back_to_the_peak() {
     let device = Device {
         rate: |batch| match batch {
-            32 => 10e9,
-            64 => 12e9,
+            64 => 10e9,
+            96 => 12e9,
             _ => 11e9,
         },
         clock: steady,
@@ -150,8 +150,8 @@ fn back_to_the_peak() {
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 20.0);
-    assert_eq!(switches, [64, 128, 64]);
-    assert_eq!(tuner.batch(), 64);
+    assert_eq!(switches, [96, 128, 96]);
+    assert_eq!(tuner.batch(), 96);
 }
 
 #[test]
@@ -159,12 +159,12 @@ fn larger_batches_that_fail() {
     let device = Device {
         rate: |batch| f64::from(batch) * 1e9,
         clock: steady,
-        max_batch: 64,
+        max_batch: 96,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 30.0);
-    assert_eq!(switches, [64, 64]);
-    assert_eq!(tuner.batch(), 64);
+    assert_eq!(switches, [96, 96]);
+    assert_eq!(tuner.batch(), 96);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn short_searches_keep_the_default() {
         max_batch: 1024,
     };
     // A few minutes at the default batch.
-    let mut tuner = BatchTuner::new(THREADS, TARGET, 200.0 * 32e9);
+    let mut tuner = BatchTuner::new(THREADS, TARGET, 200.0 * 64e9);
     let (switches, settled) = run(&device, &mut tuner, 20.0);
     assert!(switches.is_empty());
     assert!(settled.is_some());
@@ -184,7 +184,7 @@ fn short_searches_keep_the_default() {
 
 #[test]
 fn slow_devices_keep_the_default() {
-    // One round at 32 takes about 0.2 s already, so one at 64 would be over the target.
+    // One round at 64 takes about 0.4 s already, so one at 96 would be over the target.
     let device = Device {
         rate: |_| 60e6,
         clock: steady,

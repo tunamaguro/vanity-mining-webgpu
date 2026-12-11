@@ -4,15 +4,16 @@
 //! per key, but every thread keeps `batch` products in private memory, and one round takes
 //! longer. Which batch is fastest depends on the device and its compiler: an RTX 4080 checks
 //! about 15% more keys per second at 128 than at 32 (and 40% fewer at 256), while an Intel UHD
-//! 770 is fastest at 32. [`BatchTuner`] does not guess from the device's name; it times the search itself.
+//! 770 gains up to 7% at 64 and little more beyond. [`BatchTuner`] does not guess from the
+//! device's name; it times the search itself.
 //!
 //! The search starts at [`DEFAULT_BATCH`]. Once its speed is measured, the tuner works out how
 //! long the search is expected to take. A short search stays at the default: it is over before
-//! a better batch could pay back the time spent finding it. A long one tries doubling the batch
-//! for as long as that gets faster, and settles on the fastest batch it timed. Each try means a
-//! new pipeline and a few seconds of searching with it; the keys checked meanwhile count like
-//! any others. A batch is not tried if one round of it would take longer than the caller's
-//! target dispatch time, so a slow device keeps the default.
+//! a better batch could pay back the time spent finding it. A long one tries larger batches (96,
+//! 128, then doubling) for as long as that gets faster, and settles on the fastest batch it
+//! timed. Each try means a new pipeline and a few seconds of searching with it; the keys checked
+//! meanwhile count like any others. A batch is not tried if one round of it would take longer
+//! than the caller's target dispatch time, so a slow device keeps the default.
 //!
 //! The tuner only does the bookkeeping. The caller runs and times the dispatches, and builds a
 //! new [`Search`](crate::search::Search) when [`BatchTuner::record`] asks for another batch, so
@@ -28,7 +29,7 @@ use crate::search::DEFAULT_BATCH;
 pub const MAX_TUNED_BATCH: u32 = 256;
 
 /// Searches expected to take less than this, at the default batch, keep it. An Intel UHD 770,
-/// which gains nothing from the other batches, loses about 4 s of searching to trying them
+/// which gains little from the larger batches, loses about 4 s of searching to trying them
 /// (building two pipelines, and half speed after each), about 1% of a search this long.
 const WORTH_TUNING_SECONDS: f64 = 300.0;
 
@@ -42,6 +43,19 @@ const WINDOW_SECONDS: f64 = 0.5;
 
 /// A batch's speed is taken once a window is at most this much faster than the one before it.
 const STEADY: f64 = 0.02;
+
+/// The batch tried after `batch`: twice as large, but 96 between 64 and 128. The step through 96
+/// lands closer to the fastest batch (an RTX 4080 is 3% faster at 96 than at 64), and a device
+/// whose private memory runs short above 64 stops there when 96 is slower, before it tries 128:
+/// an Intel UHD 770 under DX12 runs about 3 times slower per round from a batch of 100 (its
+/// private memory passes 4 KB per thread) and loses the device building the pipeline at 128.
+fn next_batch(batch: u32) -> u32 {
+    match batch {
+        64 => 96,
+        96 => 128,
+        _ => 2 * batch,
+    }
+}
 
 /// Chooses the batch of a search from timings of its dispatches. See the [module docs](self).
 #[derive(Debug, Clone)]
@@ -193,7 +207,7 @@ impl BatchTuner {
             }
         }
         let fastest = self.timed.iter().all(|&(_, other)| other <= rate);
-        let next = 2 * self.batch;
+        let next = next_batch(self.batch);
         // One round is the shortest dispatch there can be, and takes about as many times
         // longer as it has more keys.
         let next_round_seconds =

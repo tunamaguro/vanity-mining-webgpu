@@ -65,7 +65,7 @@ pub const MAX_THREADS: u32 = 1 << 21;
 /// Field inversions shared per lane and round when the caller does not choose: see
 /// [`Search::with_batch`]. Small enough for devices with little memory; the fastest batch
 /// depends on the device, and [`tune`](crate::tune) looks for it during long searches.
-pub const DEFAULT_BATCH: u32 = 32;
+pub const DEFAULT_BATCH: u32 = 64;
 
 /// The largest batch [`Search::with_batch`] accepts.
 pub const MAX_BATCH: u32 = 1024;
