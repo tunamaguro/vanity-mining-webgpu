@@ -14,11 +14,13 @@
 //! up to 6 characters is a single comparison of x's top word. `contains` becomes one set of
 //! comparisons for every place the text fits.
 //!
-//! The checksum is only computed for keys that need it: when some condition looks at it, and
+//! The checksum is only looked at for keys that need it: when some condition looks at it, and
 //! the parts of that condition that only look at x have already matched. bech32's checksum is
 //! linear over GF(2) in the data bits, so it is a constant XORed with one table entry per set
-//! bit of x. Taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words,
-//! which the kernel copies into workgroup memory once.
+//! bit of x. A suffix checks the checksum bits it wants a few at a time, each the parity of x
+//! under a mask, and stops at the first that differs. A contains needs the whole checksum:
+//! taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words, which the
+//! kernel copies into workgroup memory once.
 
 use core::fmt::Write as _;
 
@@ -92,18 +94,23 @@ fn places(condition: &Condition) -> Vec<Vec<Compare>> {
     starts.filter_map(|start| place(start, text)).collect()
 }
 
-/// Whether any condition looks at the checksum, so the kernel needs the checksum table.
-pub fn needs_checksum(patterns: &Patterns) -> bool {
+/// Whether the kernel needs the checksum table: when a condition with more than one place (a
+/// contains) looks at the checksum. A condition with one place (a suffix) checks the checksum
+/// bits it needs one at a time instead (see [`write_checksum_bits`]).
+fn needs_checksum_table(patterns: &Patterns) -> bool {
     patterns
         .groups()
         .iter()
         .flat_map(|group| group.conditions())
-        .flat_map(places)
+        .map(places)
+        .filter(|places| places.len() > 1)
+        .flatten()
         .flatten()
         .any(|compare| compare.word >= X_WORDS)
 }
 
-/// The WGSL for `patterns`. Goes after `u256.wgsl`, and defines:
+/// The WGSL for `patterns`. Goes after [`shader::U256`](crate::shader::U256) and
+/// [`shader::FIELD`](crate::shader::FIELD), and defines:
 ///
 /// - `NO_MATCH`
 /// - `fn matching_group(x: U256) -> u32`: the first group that holds for the npub of x (x
@@ -113,12 +120,17 @@ pub fn needs_checksum(patterns: &Patterns) -> bool {
 ///   that word, so a short test rules out almost every key for a prefix of 7 or more
 ///   characters, without the work of making x canonical first. For patterns it cannot tell
 ///   anything from (any condition that can sit away from the start), it is always true
+/// - `fn suffix_fracs(a: Fe) -> vec3<u32>`, `SUFFIX_FRAC_WIDTHS` and
+///   `fn may_match_low(lo: u32, width: u32) -> bool`: false only if no group can hold for
+///   BETA^m * x, m = 0, 1, 2, with lo = suffix_fracs(x)[m] and width = SUFFIX_FRAC_WIDTHS[m].
+///   It looks at the low bits of x that a suffix of 8 or more characters fixes, before the
+///   multiplication by BETA (see [`write_may_match_low`]); for other patterns it is always true
 /// - `fn load_checksum_table(local_index: u32)`: kernels must call it first thing, from
 ///   uniform control flow, with `@builtin(local_invocation_index)` and a workgroup size of
-///   64. If the patterns need the checksum, it copies [`checksum_table`] from the storage
+///   64. If a contains looks at the checksum, it copies [`checksum_table`] from the storage
 ///   buffer at `@group(0) @binding(2)` into workgroup memory.
 pub fn wgsl(patterns: &Patterns) -> String {
-    let checksum = needs_checksum(patterns);
+    let checksum = needs_checksum_table(patterns);
     let mut out = String::new();
     let w = &mut out;
     // The pattern text is checked by Condition::new: only bech32 characters, commas and colons.
@@ -158,8 +170,219 @@ pub fn wgsl(patterns: &Patterns) -> String {
     let _ = writeln!(w, "    return NO_MATCH;");
     let _ = writeln!(w, "}}");
     write_may_match(w, patterns);
+    write_may_match_low(w, patterns);
     out
 }
+
+/// The most keys in one that may be reported as candidates without matching, for
+/// [`reports_candidates`]: 2^-23, about 2400 a second at 20 billion keys a second.
+const CANDIDATE_FALSE_RATE: f64 = 1.0 / (1u64 << 23) as f64;
+
+/// Whether the kernel for `patterns` should leave the matching to the CPU: report every key
+/// that `may_match` lets through as a candidate, instead of making its x canonical and running
+/// `matching_group` on the GPU.
+///
+/// That keeps BETA · x, `fe_to_u256` and the matcher out of the kernel, which makes it smaller
+/// and faster (about a fifth on Intel's UHD 770). It pays when `may_match` decides nearly as well
+/// as the whole match: for prefixes, whose candidates are almost all matches or rarer than
+/// [`CANDIDATE_FALSE_RATE`]. Patterns that `may_match` cannot narrow down (any condition that
+/// can sit away from the start) or that it only narrows a little (a short prefix together with
+/// a suffix, say) keep the full check on the GPU.
+pub fn reports_candidates(patterns: &Patterns) -> bool {
+    let mut false_rate = 0.0;
+    for group in patterns.groups() {
+        // How likely a random x passes may_match for this group, and how likely it matches.
+        let Some(may) = top_word_chance(group) else {
+            return false;
+        };
+        let holds: f64 = group
+            .conditions()
+            .iter()
+            .map(|condition| {
+                places(condition)
+                    .iter()
+                    .map(|place| chance(place.iter().map(|c| c.mask.count_ones()).sum()))
+                    .sum::<f64>()
+                    .min(1.0)
+            })
+            .product();
+        false_rate += (may - holds).max(0.0);
+    }
+    false_rate <= CANDIDATE_FALSE_RATE
+}
+
+/// How likely a random x passes may_match's test for `group`, or None if the group has no test
+/// (then may_match lets every x through).
+fn top_word_chance(group: &crate::pattern::Group) -> Option<f64> {
+    let mut may = 1.0;
+    let mut decided = false;
+    for condition in group.conditions() {
+        let firsts: Option<Vec<Compare>> = places(condition)
+            .iter()
+            .map(|place| place.iter().find(|compare| compare.word == 0).copied())
+            .collect();
+        // As in write_may_match: a condition rules nothing out if some place does not touch
+        // word 0 or its mask there is not all top bits.
+        if let Some(firsts) = firsts
+            && firsts
+                .iter()
+                .all(|c| c.mask.leading_ones() + c.mask.trailing_zeros() == 32)
+        {
+            decided = true;
+            may *= firsts
+                .iter()
+                .map(|c| chance(c.mask.count_ones()))
+                .sum::<f64>()
+                .min(1.0);
+        }
+    }
+    decided.then_some(may)
+}
+
+/// The most of the x that the filter may let through for [`queues_checks`] to hold.
+const QUEUE_PASS_RATE: f64 = 0.5;
+
+/// Whether the kernel for `patterns`, if [`reports_candidates`] does not hold, should queue the
+/// x that its filter (`may_match` and `may_match_low`) lets through and match them together
+/// (`shaders/check_queued.wgsl`), instead of matching each one where it gets through
+/// (`shaders/check.wgsl`).
+///
+/// Threads that run together wait for each other at the full match, so with check.wgsl it takes
+/// as long as if every x had got through as soon as one of a warp has. Queued, the matches run
+/// on full warps. That pays when the filter lets few x through: for a suffix of 8 characters
+/// (one x in 20), the kernel ran 24 to 40% faster on the RTX 4080 and the UHD 770. When it lets
+/// nearly every x through (a suffix of 7 characters or less, any contains), the queue only costs
+/// time, 8% on the UHD 770.
+pub fn queues_checks(patterns: &Patterns) -> bool {
+    // may_match and may_match_low each let an x through if some group may hold.
+    let groups = patterns.groups();
+    let top = groups
+        .iter()
+        .map(|group| top_word_chance(group).unwrap_or(1.0))
+        .sum::<f64>()
+        .min(1.0);
+    let low = match suffix_frac_bits(patterns) {
+        Some(r) => (groups.len() as f64 * chance(r)).min(1.0),
+        None => 1.0,
+    };
+    // An x stands for three keys.
+    (3.0 * top * low).min(1.0) <= QUEUE_PASS_RATE
+}
+
+/// 2^-bits: how likely `bits` random bits all have given values.
+fn chance(bits: u32) -> f64 {
+    0.5f64.powi(bits as i32)
+}
+
+/// The WGSL for `patterns` when [`reports_candidates`] is true: only what search.wgsl's
+/// candidate check needs. Defines `NO_MATCH`, `may_match` (as in [`wgsl`]) and a
+/// `load_checksum_table` that does nothing, since the CPU works out any checksum.
+pub fn wgsl_candidates(patterns: &Patterns) -> String {
+    let mut out = String::new();
+    let w = &mut out;
+    let _ = writeln!(
+        w,
+        "// Generated by matcher.rs for {patterns}: candidates only."
+    );
+    let _ = writeln!(w, "const NO_MATCH = 0xffffffffu;");
+    let _ = writeln!(w, "fn load_checksum_table(local_index: u32) {{}}");
+    write_may_match(w, patterns);
+    out
+}
+
+/// The numbers of x's low bits that `shaders/field_limbs.wgsl` has a `fe_suffix_fracs_<r>` for
+/// (tests/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
+const SUFFIX_FRAC_BITS: [u32; 3] = [6, 11, 16];
+
+/// The low bits of x that the single-place conditions of `group` fix: how many of them, from
+/// bit 0 up without a gap, and their value. x's low 32 bits are word 7 of the string.
+fn fixed_low_bits(group: &crate::pattern::Group) -> (u32, u32) {
+    let (mut mask, mut value) = (0u32, 0u32);
+    for condition in group.conditions() {
+        if let [place] = places(condition).as_slice() {
+            for c in place.iter().filter(|c| c.word == X_WORDS - 1) {
+                mask |= c.mask;
+                value |= c.value;
+            }
+        }
+    }
+    let bits = mask.trailing_ones();
+    (bits, value & low_mask(bits))
+}
+
+fn low_mask(bits: u32) -> u32 {
+    if bits >= 32 {
+        u32::MAX
+    } else {
+        (1 << bits) - 1
+    }
+}
+
+/// The low bits that the filter on x's low bits uses (see [`write_may_match_low`]): the most
+/// of [`SUFFIX_FRAC_BITS`] that every group fixes, or None if some group fixes fewer than any.
+fn suffix_frac_bits(patterns: &Patterns) -> Option<u32> {
+    patterns
+        .groups()
+        .iter()
+        .map(|group| {
+            let (bits, _) = fixed_low_bits(group);
+            SUFFIX_FRAC_BITS.into_iter().filter(|&r| r <= bits).max()
+        })
+        .min()
+        .flatten()
+}
+
+/// `suffix_fracs`, `SUFFIX_FRAC_WIDTHS` and `may_match_low` (see [`wgsl`]).
+///
+/// fe_suffix_fracs_<r> gives, for each of x, BETA * x and BETA^2 * x made canonical (y), a
+/// range of 32-bit values that holds floor(2^32 frac(2^-r y / p)), whose top r bits j are
+/// -y / p mod 2^r. So the low r bits v of y that a group wants fix j = -v / p mod 2^r, and the
+/// group can only hold if the range meets j 2^(32 - r) .. (j + 1) 2^(32 - r).
+fn write_may_match_low(w: &mut String, patterns: &Patterns) {
+    let Some(r) = suffix_frac_bits(patterns) else {
+        let _ = writeln!(w, "const SUFFIX_FRAC_WIDTHS = vec3<u32>();");
+        let _ = writeln!(w, "fn suffix_fracs(a: Fe) -> vec3<u32> {{");
+        let _ = writeln!(w, "    return vec3<u32>();");
+        let _ = writeln!(w, "}}");
+        let _ = writeln!(w, "fn may_match_low(lo: u32, width: u32) -> bool {{");
+        let _ = writeln!(w, "    return true;");
+        let _ = writeln!(w, "}}");
+        return;
+    };
+    let _ = writeln!(w, "const SUFFIX_FRAC_WIDTHS = SUFFIX_FRAC_WIDTHS_{r};");
+    let _ = writeln!(w, "fn suffix_fracs(a: Fe) -> vec3<u32> {{");
+    let _ = writeln!(w, "    return fe_suffix_fracs_{r}(a);");
+    let _ = writeln!(w, "}}");
+    let _ = writeln!(w, "fn may_match_low(lo: u32, width: u32) -> bool {{");
+    let size = 1u32 << (32 - r);
+    for group in patterns.groups() {
+        let (_, value) = fixed_low_bits(group);
+        let j = 0u32.wrapping_sub((value & low_mask(r)).wrapping_mul(P_INV)) & low_mask(r);
+        let start = j << (32 - r);
+        // lo ..= lo + width meets start .. start + size (mod 2^32).
+        let _ = writeln!(
+            w,
+            "    if lo - {start:#010x}u + width < {size:#010x}u + width {{"
+        );
+        let _ = writeln!(w, "        return true;");
+        let _ = writeln!(w, "    }}");
+    }
+    let _ = writeln!(w, "    return false;");
+    let _ = writeln!(w, "}}");
+}
+
+/// 1 / p mod 2^32, for secp256k1's p, whose low word is 0xfffffc2f.
+const P_INV: u32 = {
+    let p0 = 0xffff_fc2fu32;
+    let mut inv = p0;
+    let mut i = 0;
+    // Each step doubles the bits that are right (p0 is its own inverse mod 8).
+    while i < 5 {
+        inv = inv.wrapping_mul(2u32.wrapping_sub(p0.wrapping_mul(inv)));
+        i += 1;
+    }
+    inv
+};
 
 /// `may_match`: a group may hold if each of its conditions has a place whose comparison on
 /// word 0 (if it has one) holds somewhere in the range. A comparison on the top bits (all a
@@ -192,12 +415,12 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
                                 return starts_in_range;
                             }
                             format!(
-                                "{starts_in_range} || lo - {:#010x}u <= {:#010x}u",
+                                "({starts_in_range}) | (lo - {:#010x}u <= {:#010x}u)",
                                 c.value, !c.mask
                             )
                         })
                         .collect();
-                    tests.push(format!("({})", any.join(" || ")));
+                    tests.push(format!("({})", any.join(" | ")));
                 }
             }
         }
@@ -206,14 +429,10 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
             let _ = writeln!(w, "}}");
             return;
         }
-        groups.push(tests.join(" && "));
+        groups.push(format!("({})", tests.join(" & ")));
     }
-    for group in groups {
-        let _ = writeln!(w, "    if {group} {{");
-        let _ = writeln!(w, "        return true;");
-        let _ = writeln!(w, "    }}");
-    }
-    let _ = writeln!(w, "    return false;");
+    // One expression without branches: `|` and `&` do not short-circuit.
+    let _ = writeln!(w, "    return {};", groups.join("\n        | "));
     let _ = writeln!(w, "}}");
 }
 
@@ -228,12 +447,7 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
         [only] => {
             let (x, checksum) = split(only);
             let _ = writeln!(w, "            holds = {};", all(&x));
-            if !checksum.is_empty() {
-                let _ = writeln!(w, "            if holds {{");
-                write_ensure_checksum(w, "                ");
-                let _ = writeln!(w, "                holds = {};", all(&checksum));
-                let _ = writeln!(w, "            }}");
-            }
+            write_checksum_bits(w, "            ", &checksum);
         }
         many => {
             // First one comparison per place, the one on x with the most bits: about a third of
@@ -300,6 +514,66 @@ fn all(compares: &[Compare]) -> String {
         })
         .collect();
     parts.join(" && ")
+}
+
+/// Checksum bits a check looks at in one step of [`write_checksum_bits`].
+const CHECKSUM_BITS_PER_STEP: usize = 4;
+
+/// Code that leaves `holds` true only if it was and the checksum bits that `compares` (on
+/// words 8 and 9) look at have their values, without the whole checksum.
+///
+/// Each checksum bit is a constant XORed with the parity of some of x's bits, since the
+/// checksum is linear over GF(2): bit j is `parity(x & M_j)` for the mask M_j of x's bits whose
+/// [`bit_contribution`] has bit j. That is 8 ANDs, 7 XORs and a popcount for each bit, against
+/// 64 table lookups for the whole checksum, and the bits are checked a few at a time, stopping
+/// at the first that differs: half of the x get past each bit, so a group of 32 threads is
+/// usually done after two steps.
+fn write_checksum_bits(w: &mut String, indent: &str, compares: &[Compare]) {
+    // (bit of the checksum, value it must have), from the most significant.
+    let mut wanted = Vec::new();
+    for c in compares {
+        for b in (0..32).rev().filter(|b| (c.mask >> b) & 1 == 1) {
+            // s8 holds checksum bits 29..2 in its bits 27..0 (its top 4 bits, the padding, are
+            // never compared), s9 bits 1 and 0 in 31 and 30.
+            let bit = match c.word {
+                8 => b + 2,
+                9 => b - 30,
+                _ => unreachable!("only words 8 and 9 hold the checksum"),
+            };
+            wanted.push((bit, (c.value >> b) & 1));
+        }
+    }
+    let base = checksum_base();
+    for step in wanted.chunks(CHECKSUM_BITS_PER_STEP) {
+        let mut parities = Vec::new();
+        let mut expected = 0u32;
+        for (k, &(bit, value)) in step.iter().enumerate() {
+            // s(7 - w) is x's word w.
+            let terms: Vec<String> = checksum_bit_masks(bit)
+                .iter()
+                .enumerate()
+                .filter(|&(_, &mask)| mask != 0)
+                .map(|(word, mask)| format!("(s{} & {mask:#010x}u)", 7 - word))
+                .collect();
+            let shift = if k == 0 {
+                String::new()
+            } else {
+                format!(" << {k}u")
+            };
+            parities.push(format!(
+                "((countOneBits({}) & 1u){shift})",
+                terms.join(" ^ ")
+            ));
+            expected |= (value ^ ((base >> bit) & 1)) << k;
+        }
+        let _ = writeln!(w, "{indent}if holds {{");
+        let _ = writeln!(
+            w,
+            "{indent}    holds = ({}) == {expected}u;",
+            parities.join(" | ")
+        );
+        let _ = writeln!(w, "{indent}}}");
+    }
 }
 
 fn write_ensure_checksum(w: &mut String, indent: &str) {
@@ -420,6 +694,17 @@ fn bit_contribution(i: usize) -> u32 {
     chk
 }
 
+/// For each of x's 8 words, from the least significant, the bits whose contribution has bit
+/// `bit` of the checksum: that bit is the checksum of x = 0's XORed with the parity of x under
+/// these masks.
+fn checksum_bit_masks(bit: usize) -> [u32; 8] {
+    core::array::from_fn(|word| {
+        (0..32)
+            .filter(|b| (bit_contribution(32 * word + b) >> bit) & 1 == 1)
+            .fold(0, |m, b| m | 1 << b)
+    })
+}
+
 /// The 5-bit value of a bech32 character, which must be in [`ALPHABET`].
 fn char_value(c: u8) -> u32 {
     ALPHABET
@@ -471,6 +756,15 @@ mod tests {
                 chk ^= table[nibble * 16 + ((x[nibble / 8] >> (4 * (nibble % 8))) & 15) as usize];
             }
             assert_eq!(chk, checksum_from_npub(&bytes), "case {case}");
+            // And bit by bit, as the parity of x under checksum_bit_masks.
+            for bit in 0..30 {
+                let masked = checksum_bit_masks(bit)
+                    .iter()
+                    .zip(x)
+                    .fold(0, |acc, (mask, word)| acc ^ (mask & word));
+                let parity = (checksum_base() >> bit) ^ masked.count_ones();
+                assert_eq!(parity & 1, (chk >> bit) & 1, "case {case}, bit {bit}");
+            }
         }
     }
 
@@ -513,6 +807,77 @@ mod tests {
                 },
             ]]
         );
+    }
+
+    #[test]
+    fn low_bits_for_long_suffixes() {
+        assert_eq!(0xffff_fc2fu32.wrapping_mul(P_INV), 1);
+        let bits = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
+            suffix_frac_bits(&Patterns::new(groups).unwrap())
+        };
+        // 6 characters are all checksum, 7 fix one bit of x, 8 six, 9 eleven, 10 sixteen.
+        assert_eq!(bits(&["suffix:zzzzzz"]), None);
+        assert_eq!(bits(&["suffix:szzzzzz"]), None);
+        assert_eq!(bits(&["suffix:zszzzzzz"]), Some(6));
+        assert_eq!(bits(&["suffix:zzszzzzzz"]), Some(11));
+        assert_eq!(bits(&["suffix:zzzszzzzzz"]), Some(16));
+        assert_eq!(bits(&["suffix:zzzzzzzszzzzzz"]), Some(16));
+        // Every group needs it.
+        assert_eq!(bits(&["suffix:zzszzzzzz", "suffix:zszzzzzz"]), Some(6));
+        assert_eq!(bits(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]), None);
+        assert_eq!(bits(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]), Some(11));
+        assert_eq!(bits(&["contains:zzszzzzzz"]), None);
+        // Every fe_suffix_fracs_<r> is there.
+        for r in SUFFIX_FRAC_BITS {
+            assert!(crate::shader::FIELD.contains(&format!("fn fe_suffix_fracs_{r}(")));
+        }
+    }
+
+    #[test]
+    fn candidates_only_for_patterns_the_top_word_decides() {
+        let candidates = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
+            reports_candidates(&Patterns::new(groups).unwrap())
+        };
+        // Short prefixes: may_match is the whole match. Long ones: rarely wrong.
+        assert!(candidates(&["prefix:q"]));
+        assert!(candidates(&["prefix:zzzzzzzz"]));
+        assert!(candidates(&["prefix:q", "prefix:7z"]));
+        // A long prefix may come with more; a short one would let too much through.
+        assert!(candidates(&["prefix:zzzzz,suffix:xyz"]));
+        assert!(!candidates(&["prefix:zap,suffix:xyz"]));
+        // Nothing to go on from the top word.
+        assert!(!candidates(&["suffix:zzzzzz"]));
+        assert!(!candidates(&["contains:zzzzzzzz"]));
+        assert!(!candidates(&["prefix:zzzzzzzz", "contains:zzzz"]));
+    }
+
+    #[test]
+    fn queues_checks_when_the_filter_lets_few_x_through() {
+        let queues = |groups: &[&str]| {
+            let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
+            queues_checks(&Patterns::new(groups).unwrap())
+        };
+        // Suffixes of 8 characters or more: the low bits of x rule most keys out.
+        assert!(queues(&["suffix:zszzzzzz"]));
+        assert!(queues(&["suffix:zzszzzzzz", "suffix:zszzzzzz"]));
+        assert!(queues(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]));
+        // A prefix that comes with more.
+        assert!(queues(&["prefix:zap,suffix:xyz"]));
+        // So many groups that most x get through.
+        let many: Vec<String> = ALPHABET[..12]
+            .iter()
+            .map(|&c| format!("suffix:{}szzzzzz", c as char))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(!queues(&many));
+        // Nothing rules keys out.
+        assert!(!queues(&["suffix:zzzzzz"]));
+        assert!(!queues(&["suffix:szzzzzz"]));
+        assert!(!queues(&["contains:zzzzzzzz"]));
+        assert!(!queues(&["prefix:zzzzzzzz", "contains:zzzz"]));
+        assert!(!queues(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]));
     }
 
     #[test]

@@ -335,27 +335,43 @@ fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V]))
         .collect()
 }
 
-/// The 39 column sums of a · a: a_i · a_j and a_j · a_i once, doubled.
+/// The 39 column sums of a · a: a_i · a_j and a_j · a_i once, the sum of those doubled, and
+/// a_i · a_i.
+///
+/// Not with doubled limbs (2 a_i · a_j): through DXC, the UHD 770 ran such an fe_sqr at a third
+/// of the speed of this one, slower than fe_mul.
 fn sqr_columns(b: &mut Body, x: &[V]) -> Vec<V> {
-    b.comment("Doubled limbs, for the products that appear twice (a_i * a_j and a_j * a_i).");
-    let d: Vec<V> = (0..N - 1)
-        .map(|i| b.bind(format!("d{i}"), shl(&x[i], 1)))
-        .collect();
     b.comment("The 39 columns.");
     (0..2 * N - 1)
         .map(|k| {
-            let mut terms = Vec::new();
+            let mut twice = Vec::new();
+            let mut square = None;
             for i in 0..N {
                 let Some(j) = k.checked_sub(i) else { continue };
                 if j < i || j >= N {
                     continue;
                 }
-                terms.push(if i == j {
-                    mul(&x[i], &x[i])
+                if i == j {
+                    square = Some(mul(&x[i], &x[i]));
                 } else {
-                    mul(&d[i], &x[j])
-                });
+                    twice.push(mul(&x[i], &x[j]));
+                }
             }
+            let mut terms = Vec::new();
+            if !twice.is_empty() {
+                let sum = add(&twice);
+                // A lone product needs parentheses before the shift.
+                let sum = if twice.len() == 1 {
+                    V {
+                        e: format!("({})", sum.e),
+                        max: sum.max,
+                    }
+                } else {
+                    sum
+                };
+                terms.push(shl(&sum, 1));
+            }
+            terms.extend(square);
             b.bind(format!("c{k}"), add(&terms))
         })
         .collect()
@@ -876,6 +892,11 @@ pub struct BetaTop {
     /// The top word of BETA * a is in lo ..= lo + widths[0] (mod 2^32), and that of
     /// BETA^2 * a in lo ..= lo + widths[1], for the lo that fe_beta_top_words returns.
     pub widths: [u64; 2],
+    /// For each limb k, the 16 bits of frac(BETA * 2^(13k) / p) after the 32 of `fractions`
+    /// (bits 33 to 48 after the point), which fe_beta_top_words_fine adds.
+    pub fine: [u64; N],
+    /// Like `widths`, for the ranges that fe_beta_top_words_fine returns.
+    pub fine_widths: [u64; 2],
 }
 
 /// The plan of fe_beta_top_words for limbs within `bounds`, after checking the parts of the
@@ -908,9 +929,41 @@ pub fn beta_top(bounds: &[u64; N]) -> BetaTop {
         .sum();
     let floor = u64::try_from(&e / &p).unwrap();
     let ceil = u64::try_from((&e + &p - 1u8) / &p).unwrap();
+
+    // The fine estimate (see fe_beta_top_words_fine) adds the next 32 bits of each fraction,
+    // G_k = frac(2^32 f_k) * 2^32 rounded down, through its top 16 bits H_k alone: the sum of
+    // (a_k * H_k) >> 16. Against the sum of a_k * G_k / 2^32, each term loses less than 1 from
+    // the shift and a_k * (G_k mod 2^16) / 2^32 from the bits of G_k it leaves out, and
+    // rounding G_k down loses a_k * frac(2^64 f_k) / 2^32. With d = 2^32 p, the most all of
+    // that comes to is e_fine / d.
+    let below_64 = |k: usize| (((&beta << (bits * k)) % &p) << 64) % &p;
+    let g = |k: usize| {
+        u64::try_from(((((&beta << (bits * k)) % &p) << 64) / &p) & BigUint::from(u32::MAX))
+            .unwrap()
+    };
+    let fine: [u64; N] = std::array::from_fn(|k| g(k) >> 16);
+    for k in 0..N {
+        assert!(
+            bounds[k] * fine[k] <= u64::from(u32::MAX),
+            "limb {k} times its fine fraction can pass 32 bits"
+        );
+    }
+    let d = &p << 32;
+    let e_fine: BigUint = (0..N)
+        .map(|k| {
+            let bound = BigUint::from(bounds[k]);
+            BigUint::from(0xffffu32 << 16) * &p
+                + &bound * (g(k) & 0xffff) * &p
+                + &bound * below_64(k)
+        })
+        .sum();
+    let fine_floor = u64::try_from(&e_fine / &d).unwrap();
+    let fine_ceil = u64::try_from((&e_fine + &d - 1u8) / &d).unwrap();
     BetaTop {
         fractions,
         widths: [floor + 1, ceil + low + 1],
+        fine,
+        fine_widths: [fine_floor + 1, fine_ceil + low + 1],
     }
 }
 
@@ -926,6 +979,24 @@ impl BetaTop {
             .wrapping_add(a[19] << 23);
         let w2 = self.widths[1] as u32 - 1;
         [c0.wrapping_sub(1), (!top.wrapping_add(c0)).wrapping_sub(w2)]
+    }
+
+    /// fe_beta_top_words_fine(a) for the limbs a, computed like the generated WGSL.
+    pub fn estimate_fine(&self, a: &[u32; N]) -> [u32; 2] {
+        let c0 = a
+            .iter()
+            .zip(&self.fractions)
+            .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)));
+        let c1 = a
+            .iter()
+            .zip(&self.fine)
+            .fold(0u32, |s, (&l, &h)| s.wrapping_add((l * h as u32) >> 16));
+        let s = c0.wrapping_add(c1);
+        let top = (a[17] >> 3)
+            .wrapping_add(a[18] << 10)
+            .wrapping_add(a[19] << 23);
+        let w2 = self.fine_widths[1] as u32 - 1;
+        [s.wrapping_sub(1), (!top.wrapping_add(s)).wrapping_sub(w2)]
     }
 }
 
@@ -971,6 +1042,135 @@ fn fe_beta_top_words(bounds: &[u64; N]) -> String {
          const BETA_TOP_WIDTHS = vec2<u32>({}u, {}u);\n\
          fn fe_beta_top_words(a: Fe) -> vec2<u32> {{\n{}}}\n",
         plan.widths[0], plan.widths[1], b.out
+    )
+}
+
+/// fe_beta_top_words with 16 more bits of each fraction, for ranges of a few dozen top words
+/// instead of 2^16: S also gets the sum of (a_k * H_k) >> 16, with H_k the 16 bits of f_k after
+/// the 32 that F_k has (see [`beta_top`] for what that leaves out). Twice the multiply-adds of
+/// fe_beta_top_words, so search.wgsl only calls it for the rare keys that one lets through.
+fn fe_beta_top_words_fine(bounds: &[u64; N]) -> String {
+    let plan = beta_top(bounds);
+    let mut b = Body::default();
+    let a = param(&mut b, "a", bounds);
+    let terms: Vec<String> = (0..N)
+        .map(|k| format!("{} * {:#x}u", a[k].e, plan.fractions[k]))
+        .collect();
+    let _ = writeln!(b.out, "    let s0 = {};", terms.join(" + "));
+    let terms: Vec<String> = (0..N)
+        .map(|k| format!("((a{k} * {:#x}u) >> 16u)", plan.fine[k]))
+        .collect();
+    let _ = writeln!(b.out, "    let s = s0 + {};", terms.join(" + "));
+    let _ = writeln!(
+        b.out,
+        "    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);"
+    );
+    let _ = writeln!(
+        b.out,
+        "    return vec2<u32>(s - 1u, ~(top + s) - {}u);",
+        plan.fine_widths[1] - 1
+    );
+    format!(
+        "// fe_beta_top_words to 48 bits of each fraction: ranges lo ..= lo + BETA_TOP_FINE_WIDTHS.\n\
+         const BETA_TOP_FINE_WIDTHS = vec2<u32>({}u, {}u);\n\
+         fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {{\n{}}}\n",
+        plan.fine_widths[0], plan.fine_widths[1], b.out
+    )
+}
+
+/// The numbers of low bits of x that fe_suffix_fracs is generated for (see
+/// [`fe_suffix_fracs`]): what an 8, 9 and 10 character suffix fixes of x.
+pub const SUFFIX_BITS: [u32; 3] = [6, 11, 16];
+
+/// What fe_suffix_fracs_<r> computes, worked out from the limb bounds (see
+/// [`fe_suffix_fracs`]). [`SuffixFracs::estimate`] does the same arithmetic on the CPU.
+pub struct SuffixFracs {
+    /// 2^-r mod p.
+    pub t: BigUint,
+    /// For t and t * BETA, and each limb k, frac(t BETA^m 2^(13k) / p) * 2^32, rounded down.
+    pub fractions: [[u64; N]; 2],
+    /// floor(2^32 frac(t BETA^m y / p)) for the canonical BETA^m * a = y is in
+    /// lo ..= lo + widths[m] (mod 2^32), for the lo that fe_suffix_fracs returns.
+    pub widths: [u64; 3],
+}
+
+/// The plan of fe_suffix_fracs_<r> for limbs within `bounds`.
+pub fn suffix_fracs(bounds: &[u64; N], r: u32) -> SuffixFracs {
+    let p = p();
+    let bits = BITS as usize;
+    let half: BigUint = (&p + 1u8) >> 1;
+    let t = half.modpow(&BigUint::from(r), &p);
+    let alphas = [t.clone(), &t * beta() % &p];
+    let fraction = |alpha: &BigUint, k: usize| {
+        u64::try_from((((alpha << (bits * k)) % &p) << 32) / &p).unwrap()
+    };
+    let fractions = [0, 1].map(|m| std::array::from_fn(|k| fraction(&alphas[m], k)));
+    // What rounding the fractions down leaves out, at most, times p (as in beta_top).
+    let e = |alpha: &BigUint| -> BigUint {
+        (0..N)
+            .map(|k| BigUint::from(bounds[k]) * ((((alpha << (bits * k)) % &p) << 32) % &p))
+            .sum()
+    };
+    let (e0, e1) = (e(&alphas[0]), e(&alphas[1]));
+    let floor = |e: &BigUint| u64::try_from(e / &p).unwrap();
+    let ceil = u64::try_from((&e0 + &e1 + &p - 1u8) / &p).unwrap();
+    SuffixFracs {
+        t,
+        fractions,
+        widths: [floor(&e0), floor(&e1), ceil],
+    }
+}
+
+impl SuffixFracs {
+    /// fe_suffix_fracs_<r>(a) for the limbs a, computed like the generated WGSL.
+    pub fn estimate(&self, a: &[u32; N]) -> [u32; 3] {
+        let sum = |fractions: &[u64; N]| {
+            a.iter()
+                .zip(fractions)
+                .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)))
+        };
+        let (s0, s1) = (sum(&self.fractions[0]), sum(&self.fractions[1]));
+        let s2 = 0u32
+            .wrapping_sub(s0.wrapping_add(s1))
+            .wrapping_sub(self.widths[2] as u32);
+        [s0, s1, s2]
+    }
+}
+
+/// For BETA^m * a (m = 0, 1, 2) made canonical, y, a range of 32-bit values that holds
+/// floor(2^32 frac(2^-r y / p)), without the multiplication by BETA: which tells the low r bits
+/// of y apart.
+///
+/// With z = 2^-r y mod p, 2^r z = y + j p for one j in 0 .. 2^r, so j = floor(2^r z / p), the
+/// top r bits of 2^32 z / p, and j = -y / p mod 2^r: the low r bits of y fix j and the other way
+/// round. z / p = frac(t BETA^m a / p) for t = 2^-r mod p, which comes to 32 bits from a's limbs
+/// times frac(t BETA^m 2^(13k) / p), as in [`fe_beta_top_words`]; the sum is below the true
+/// value by at most the sum of bound_k * frac(2^32 frac(...)). For BETA^2, t (1 + BETA + BETA^2)
+/// a = 0 mod p makes the fraction minus those of t a and t BETA a, mod 1.
+///
+/// 20 multiply-adds for t BETA, and only 3 for t: most of its fractions are below 2^-32.
+fn fe_suffix_fracs(bounds: &[u64; N], r: u32) -> String {
+    let plan = suffix_fracs(bounds, r);
+    let mut b = Body::default();
+    let a = param(&mut b, "a", bounds);
+    for (m, fractions) in plan.fractions.iter().enumerate() {
+        let terms: Vec<String> = (0..N)
+            .filter(|&k| fractions[k] != 0)
+            .map(|k| format!("{} * {:#x}u", a[k].e, fractions[k]))
+            .collect();
+        let _ = writeln!(b.out, "    let s{m} = {};", terms.join(" + "));
+    }
+    let _ = writeln!(
+        b.out,
+        "    return vec3<u32>(s0, s1, 0u - (s0 + s1) - {}u);",
+        plan.widths[2]
+    );
+    format!(
+        "// For BETA^m * a made canonical, y: floor(2^32 frac(2^-{r} y / p)), whose top {r} bits\n\
+         // the low {r} bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_{r}[m] (mod 2^32).\n\
+         const SUFFIX_FRAC_WIDTHS_{r} = vec3<u32>({}u, {}u, {}u);\n\
+         fn fe_suffix_fracs_{r}(a: Fe) -> vec3<u32> {{\n{}}}\n",
+        plan.widths[0], plan.widths[1], plan.widths[2], b.out
     )
 }
 
@@ -1083,7 +1283,7 @@ pub fn generate() -> String {
     }
     out.push('\n');
     let _ = writeln!(out, "alias Fe = array<u32, {WORDS}>;\n");
-    let parts = [
+    let mut parts = vec![
         fe_mul(&bounds).wgsl,
         fe_sqr(&bounds).wgsl,
         fe_add(&bounds).wgsl,
@@ -1096,8 +1296,10 @@ pub fn generate() -> String {
         fe_to_u256(&bounds),
         fe_top_word(&bounds),
         fe_beta_top_words(&bounds),
-        inv::fe_inv(),
+        fe_beta_top_words_fine(&bounds),
     ];
+    parts.extend(SUFFIX_BITS.map(|r| fe_suffix_fracs(&bounds, r)));
+    parts.push(inv::fe_inv());
     for part in parts {
         out.push_str(&part);
         out.push('\n');

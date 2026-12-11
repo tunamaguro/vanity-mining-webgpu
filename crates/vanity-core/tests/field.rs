@@ -214,8 +214,10 @@ fn limbs_beta_top_words() {
     }
     // The lowest and highest place of the top word in each range, to see the cases spread.
     let mut seen = [[u64::MAX, 0]; 2];
+    let mut seen_fine = [[u64::MAX, 0]; 2];
     for x in &cases {
         let estimate = plan.estimate(x);
+        let fine = plan.estimate_fine(x);
         for m in 1..3 {
             let canonical = &powers[m] * value(x) % &p;
             let top = limbs::<8>(&canonical)[7];
@@ -226,6 +228,13 @@ fn limbs_beta_top_words() {
                 "the top word of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
             );
             seen[m - 1] = [seen[m - 1][0].min(gap), seen[m - 1][1].max(gap)];
+            let gap = u64::from(top.wrapping_sub(fine[m - 1]));
+            let width = plan.fine_widths[m - 1];
+            assert!(
+                gap <= width,
+                "the top word of BETA^{m} * x is {gap} into a fine range of {width} for {x:?}"
+            );
+            seen_fine[m - 1] = [seen_fine[m - 1][0].min(gap), seen_fine[m - 1][1].max(gap)];
         }
     }
     for (m, [low, high]) in seen.iter().enumerate() {
@@ -233,6 +242,17 @@ fn limbs_beta_top_words() {
         assert!(
             *low < width / 8 && *high > width - width / 8,
             "the cases should reach both ends of the range for BETA^{}: {low}..={high} of {width}",
+            m + 1
+        );
+    }
+    // The fine ranges are only a few dozen wide, with slack for 20 roundings that cases do not
+    // all take to one end (and for BETA^2, for the low limbs as well); the cases should still
+    // spread over half of each.
+    for (m, [low, high]) in seen_fine.iter().enumerate() {
+        let width = plan.fine_widths[m];
+        assert!(
+            high - low >= width / 2,
+            "the cases should spread over the fine range for BETA^{}: {low}..={high} of {width}",
             m + 1
         );
     }
@@ -254,6 +274,120 @@ fn limbs_beta_top_words() {
             [got[i * 8], got[i * 8 + 1]],
             plan.estimate(x),
             "fe_beta_top_words for {x:?}"
+        );
+        assert_eq!(
+            [got[i * 8 + 2], got[i * 8 + 3]],
+            plan.estimate_fine(x),
+            "fe_beta_top_words_fine for {x:?}"
+        );
+    }
+}
+
+/// fe_suffix_fracs_<r>(a) gives, for BETA^m * a (m = 0, 1, 2), a range lo ..= lo + widths[m]
+/// that holds floor(2^32 frac(2^-r y / p)) for the canonical value y, and the top r bits of
+/// that are -y / p mod 2^r, so they tell the low r bits of y. Checked on the CPU for the cases of
+/// limb_pairs, 20000 random limbs, and values whose fraction sits right at, just below and just
+/// above the edge of a range of the top r bits, with multiples of p added; then the GPU against
+/// the CPU.
+#[test]
+fn limbs_suffix_fracs() {
+    let bounds = fieldgen::limb_bounds();
+    let p = big(&P);
+    let beta = fieldgen::beta();
+    let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
+    let (base_cases, _) = limb_pairs();
+    let mut rng = SplitMix64(0x5f1c);
+    let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
+    // 1 / p mod 2^32, from p's low word.
+    let p0 = limbs::<8>(&p)[0];
+    let p_inv = (0..5).fold(p0, |inv, _| {
+        inv.wrapping_mul(2u32.wrapping_sub(p0.wrapping_mul(inv)))
+    });
+    assert_eq!(p0.wrapping_mul(p_inv), 1);
+    let mut all_cases = Vec::new();
+    for r in fieldgen::SUFFIX_BITS {
+        let plan = fieldgen::suffix_fracs(&bounds, r);
+        let m_r = BigUint::from(1u8) << r;
+        let mut cases = base_cases.clone();
+        for _ in 0..20000 {
+            cases.push(std::array::from_fn(|k| {
+                (rng.next() % (bounds[k] + 1)) as u32
+            }));
+        }
+        // z / p at j / 2^r, the edge of a range of the top r bits, and y = 2^r z mod p.
+        for i in 0..200u64 {
+            let j = match i {
+                0 => 0,
+                1 => (1 << r) - 1,
+                _ => rng.next() % (1 << r),
+            };
+            let edge = (&p * j + &m_r - 1u8) / &m_r;
+            for z in [&edge + &p - 1u8, edge.clone(), &edge + 1u8] {
+                let y = (z % &p) * &m_r % &p;
+                for m in 0..3 {
+                    let x = &y * &powers[(3 - m) % 3] % &p;
+                    for multiple in [0u8, 1, 7] {
+                        let fe = fe_from(&(&x + &p * multiple));
+                        assert!(fe.iter().zip(&at_bound).all(|(l, b)| l <= b));
+                        cases.push(fe);
+                    }
+                }
+            }
+        }
+        let mut seen = [[u64::MAX, 0]; 3];
+        for x in &cases {
+            let estimate = plan.estimate(x);
+            for m in 0..3 {
+                let y = &powers[m] * value(x) % &p;
+                let z = &plan.t * &y % &p;
+                let fraction = u32::try_from((&z << 32) / &p).unwrap();
+                let gap = u64::from(fraction.wrapping_sub(estimate[m]));
+                let width = plan.widths[m];
+                assert!(
+                    gap <= width,
+                    "r = {r}: the fraction of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
+                );
+                seen[m] = [seen[m][0].min(gap), seen[m][1].max(gap)];
+                // The top r bits against the low r bits of y.
+                let low = limbs::<8>(&y)[0] & ((1 << r) - 1);
+                let j = 0u32.wrapping_sub(low.wrapping_mul(p_inv)) & ((1 << r) - 1);
+                assert_eq!(fraction >> (32 - r), j, "r = {r}: top bits for {y:x}");
+            }
+        }
+        for (m, [low, high]) in seen.iter().enumerate() {
+            let width = plan.widths[m];
+            assert!(
+                high - low >= width / 2,
+                "r = {r}: the cases should spread over the range for BETA^{m}: {low}..={high} of {width}"
+            );
+        }
+        all_cases.push((plan, cases));
+    }
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    // One run for every case of every r: each case gets all three functions.
+    let cases: Vec<&Limbs> = all_cases.iter().flat_map(|(_, cases)| cases).collect();
+    let words: Vec<u32> = cases.iter().flat_map(|x| fe_words(x)).collect();
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
+    let got = common::run(
+        gpu,
+        &source,
+        "test_suffix_fracs",
+        &[&words, &words],
+        cases.len() * 8,
+        cases.len() as u32,
+    );
+    for (i, x) in cases.iter().enumerate() {
+        let expected: Vec<u32> = all_cases
+            .iter()
+            .flat_map(|(plan, _)| plan.estimate(x))
+            .take(8)
+            .collect();
+        assert_eq!(
+            &got[i * 8..i * 8 + 8],
+            &expected[..],
+            "fe_suffix_fracs for {x:?}"
         );
     }
 }

@@ -9,7 +9,7 @@ use common::{PointWords, be_bytes, check_points, limbs, order, point, point_word
 use k256::ProjectivePoint;
 use num_bigint::BigUint;
 use vanity_core::nip19::{self, ALPHABET};
-use vanity_core::pattern::Patterns;
+use vanity_core::pattern::{NPUB_CHARS, Patterns};
 use vanity_core::search::{Batch, DEFAULT_BATCH, HIT_CAPACITY, Search};
 
 /// Not a multiple of the workgroup size, so the last workgroup has threads without a lane.
@@ -54,13 +54,60 @@ fn hits() {
     ];
     for groups in groups {
         for (batch, rounds) in [(1, [5, 11]), (5, [1, 2]), (DEFAULT_BATCH, [1, 0])] {
-            check_hits(gpu, groups, batch, rounds);
+            check_hits(gpu, groups, batch, rounds, 51);
         }
     }
 }
 
-/// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher.
-fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rounds: [u32; 2]) {
+/// Suffixes of 8 or more characters: the kernel rules keys out from x's low bits before the
+/// multiplication by BETA (fe_suffix_fracs). Taken from keys in the range, so that they match.
+#[test]
+fn long_suffixes() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let base = &bases()[0];
+    let npub = |lane: u32, step: u64, power: u32| {
+        let key = (0..power).fold(lane_key(base, lane, step), |key, _| {
+            key * lambda() % order()
+        });
+        nip19::npub(&x_bytes(&key))
+    };
+    let (a, b, c) = (npub(3, 2, 0), npub(57, 4, 1), npub(99, 7, 2));
+    let tail = |npub: &str, chars: usize| format!("suffix:{}", &npub[npub.len() - chars..]);
+    for (groups, bits) in [
+        (vec![tail(&a, 9)], 11),
+        (vec![tail(&b, 10), tail(&c, 8)], 6),
+        (vec![tail(&c, 12), tail(&a, 11), tail(&b, 9)], 11),
+    ] {
+        let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+        let wgsl = vanity_core::matcher::wgsl(&patterns(&groups));
+        assert!(
+            wgsl.contains(&format!("fe_suffix_fracs_{bits}(")),
+            "{groups:?} should use the low {bits} bits"
+        );
+        check_hits(gpu, &groups, 5, [1, 1], groups.len());
+    }
+}
+
+/// The endomorphism's λ: λ k G has x = BETA times that of k G.
+fn lambda() -> BigUint {
+    BigUint::parse_bytes(
+        b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
+        16,
+    )
+    .unwrap()
+}
+
+/// Every key of `rounds` dispatches with this batch size is checked against the CPU matcher,
+/// which finds at least `min_matches`.
+fn check_hits(
+    gpu: &vanity_core::gpu::Gpu,
+    groups: &[&str],
+    batch_size: u32,
+    rounds: [u32; 2],
+    min_matches: usize,
+) {
     let patterns = patterns(groups);
     let base = &bases()[0];
     let mut search = new_search(gpu, &patterns, base, batch_size);
@@ -72,11 +119,7 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rou
     }
 
     // Every point is three keys: λ^0, λ^1 and λ^2 times the lane's key.
-    let lambda = BigUint::parse_bytes(
-        b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
-        16,
-    )
-    .unwrap();
+    let lambda = lambda();
     let mut expected = Vec::new();
     for lane in 0..THREADS {
         for step in 0..search.position() {
@@ -115,7 +158,7 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rou
         );
     }
     assert!(
-        expected.len() > 50,
+        expected.len() >= min_matches,
         "the patterns should match more often than this"
     );
 
@@ -130,29 +173,35 @@ fn check_hits(gpu: &vanity_core::gpu::Gpu, groups: &[&str], batch_size: u32, rou
 }
 
 /// More matches than fit in one dispatch: the rest are counted, and what fits is still right.
+/// One group per possible last character makes every key match, each with a hit of its own;
+/// one per possible first character does too, but the kernel only reports candidates for
+/// prefixes, one hit for the three keys of a point.
 #[test]
 fn too_many_hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    // One group per possible first character, so every key matches.
-    let groups: Vec<String> = ALPHABET
-        .iter()
-        .map(|&c| format!("prefix:{}", c as char))
-        .collect();
-    let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
-    let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
+    for (kind, place, keys_per_hit) in [("suffix", NPUB_CHARS - 1, 1), ("prefix", 0, 3)] {
+        let groups: Vec<String> = ALPHABET
+            .iter()
+            .map(|&c| format!("{kind}:{}", c as char))
+            .collect();
+        let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
+        let mut search = new_search(gpu, &patterns(&groups), &bases()[0], 6);
 
-    let rounds = 4;
-    let batch = advance(&mut search, rounds);
-    assert_eq!(batch.found.len() as u32, HIT_CAPACITY);
-    assert_eq!(
-        batch.dropped,
-        THREADS * rounds * search.keys_per_round() - HIT_CAPACITY
-    );
-    for f in &batch.found {
-        let first = f.npub().as_bytes()[nip19::NPUB_PREFIX.len()];
-        assert_eq!(ALPHABET[f.group], first, "group of {f:?}");
+        let rounds = 4;
+        let batch = advance(&mut search, rounds);
+        let keys = THREADS * rounds * search.keys_per_round();
+        assert_eq!(
+            batch.found.len() as u32,
+            HIT_CAPACITY * keys_per_hit,
+            "{kind}"
+        );
+        assert_eq!(batch.dropped, keys / keys_per_hit - HIT_CAPACITY, "{kind}");
+        for f in &batch.found {
+            let c = f.npub().as_bytes()[nip19::NPUB_PREFIX.len() + place];
+            assert_eq!(ALPHABET[f.group], c, "group of {f:?}");
+        }
     }
 }
 

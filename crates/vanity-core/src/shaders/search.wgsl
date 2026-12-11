@@ -59,7 +59,9 @@ struct Params {
 }
 
 // A key that matched: LAMBDA^power times the key `step` keys into this dispatch in lane
-// `lane`, and the first pattern group it satisfies.
+// `lane`, and the first pattern group it satisfies. With group NO_MATCH, a candidate that the
+// CPU matches, and power a set of bits, one for each power of LAMBDA that may match (see
+// check_candidates.wgsl).
 struct Hit {
     lane: u32,
     step: u32,
@@ -74,6 +76,9 @@ struct Hits {
     items: array<Hit>,
 }
 
+// Whether this thread has a lane of its own (see search). If not, check must not report.
+var<private> has_lane: bool;
+
 @group(0) @binding(0) var<storage, read_write> points: array<Point>;
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
@@ -81,43 +86,20 @@ struct Hits {
 // table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs.
 @group(0) @binding(4) var<storage, read> table: array<FePoint>;
 
-// Checks the keys at x, BETA * x and BETA^2 * x = -x - BETA * x.
-fn check(x: Fe, lane: u32, step: u32) {
-    // Making an x canonical takes a full carry, and most keys are ruled out from the top words
-    // before that. fe_beta_top_words gives a range for those of BETA * x and BETA^2 * x without
-    // the multiplication (20 multiply-adds instead of 300), so the other two x are only worked
-    // out when a top word may match. (`|` does not short-circuit, so this is straight-line code.)
-    let tops = fe_beta_top_words(x);
-    let may = may_match(fe_top_word(x), 1u) | may_match(tops.x, BETA_TOP_WIDTHS.x)
-        | may_match(tops.y, BETA_TOP_WIDTHS.y);
-    if !may {
-        return;
-    }
-    let x1 = fe_mul(x, fe_from_u256(BETA));
-    // x and BETA * x are made canonical, and BETA^2 * x = -x - BETA * x is worked out from
-    // those. (Written as a loop over the three, with fe_to_u256 only once, the kernel ran 10%
-    // slower on both GPUs, also for a prefix, which almost never gets here.)
-    let u0 = fe_to_u256(x);
-    let u1 = fe_to_u256(x1);
-    let u2 = u256_neg_sum(u0, u1);
-    for (var power = 0u; power < 3u; power++) {
-        var u = u0;
-        if power == 1u {
-            u = u1;
-        } else if power == 2u {
-            u = u2;
-        }
-        let group = matching_group(u);
-        if group != NO_MATCH {
-            // Other threads may be recording hits at the same moment. atomicAdd returns the
-            // count from before this thread's increment, so every hit gets its own slot.
-            let slot = atomicAdd(&hits.count, 1u);
-            if slot < arrayLength(&hits.items) {
-                hits.items[slot] = Hit(lane, step, power, group);
-            }
-        }
+// Notes a Hit (see there) in `hits`.
+fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
+    // Other threads may be recording hits at the same moment. atomicAdd returns the count
+    // from before this thread's increment, so every hit gets its own slot.
+    let slot = atomicAdd(&hits.count, 1u);
+    if slot < arrayLength(&hits.items) {
+        hits.items[slot] = Hit(lane, step, power, group);
     }
 }
+
+// `fn check(x: Fe, lane: u32, step: u32)`, which looks at the keys at x, BETA * x and
+// BETA^2 * x, and `fn flush_checks(local_index: u32, now: bool)`, which may finish checks
+// that `check` left for later (only check_queued.wgsl does), come from check.wgsl,
+// check_queued.wgsl or check_candidates.wgsl (search.rs picks one).
 
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
@@ -126,44 +108,53 @@ fn search(
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
-    // Before any thread leaves: it waits for the whole workgroup.
     load_checksum_table(local_index);
-    let lane = id.x;
-    if lane >= arrayLength(&points) {
+    // Threads past the last lane leave, except with check_queued.wgsl, which needs every
+    // thread of the workgroup at its barriers: there they run along on the last lane, but
+    // write nothing and report nothing.
+    let lanes = arrayLength(&points);
+    has_lane = id.x < lanes;
+    if leaves_early(has_lane) {
         return;
     }
+    let lane = min(id.x, lanes - 1u);
 
     // The centre.
     var p = fe_point(points[lane]);
-    // prod[j], the 10 words of its Fe split over three arrays (words 0-3, 4-7 and 8-9). As
-    // one array of Fe, the UHD 770 got slower with every increase of BATCH (70 Mkeys/s at 32,
-    // 55 at 128); split like this, it runs at 94 and 85. Arrays whose elements are vectors
-    // seem to be what its compiler handles best.
-    var prod_a: array<vec4<u32>, BATCH>;
-    var prod_b: array<vec4<u32>, BATCH>;
-    var prod_c: array<vec2<u32>, BATCH>;
+    // prod[j], the 10 words of its Fe as 5 vec2. How this array is laid out matters to the
+    // compilers. As one array of Fe, the UHD 770 under Vulkan ran 3% slower (and once got
+    // slower with every increase of BATCH). As three arrays of vec4, vec4 and vec2, which DXC
+    // splits into ten arrays of single words, the RTX 4080 under DX12 ran 7% (prefixes) to
+    // 15% (suffixes) slower than this.
+    var prod: array<array<vec2<u32>, 5>, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
         let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
         var acc = fe_sub(table[0].x, p.x);
-        prod_a[0] = vec4(acc[0], acc[1], acc[2], acc[3]);
-        prod_b[0] = vec4(acc[4], acc[5], acc[6], acc[7]);
-        prod_c[0] = vec2(acc[8], acc[9]);
+        prod[0][0] = vec2(acc[0], acc[1]);
+        prod[0][1] = vec2(acc[2], acc[3]);
+        prod[0][2] = vec2(acc[4], acc[5]);
+        prod[0][3] = vec2(acc[6], acc[7]);
+        prod[0][4] = vec2(acc[8], acc[9]);
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
             acc = fe_mul_wide(acc, fe_sub_wide(table[j].x, p.x));
-            prod_a[j] = vec4(acc[0], acc[1], acc[2], acc[3]);
-            prod_b[j] = vec4(acc[4], acc[5], acc[6], acc[7]);
-            prod_c[j] = vec2(acc[8], acc[9]);
+            prod[j][0] = vec2(acc[0], acc[1]);
+            prod[j][1] = vec2(acc[2], acc[3]);
+            prod[j][2] = vec2(acc[4], acc[5]);
+            prod[j][3] = vec2(acc[6], acc[7]);
+            prod[j][4] = vec2(acc[8], acc[9]);
         }
         // fe_inv keeps many values live, and p.y is not needed again until after it: it waits
         // in this lane's slot of points (written again at the end of the dispatch), word by
         // word so that only its 10 words are stored and loaded.
         let y = p.y;
-        points[lane].x = U256(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
-        points[lane].y[0] = y[8];
-        points[lane].y[1] = y[9];
+        if has_lane {
+            points[lane].x = U256(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
+            points[lane].y[0] = y[8];
+            points[lane].y[1] = y[9];
+        }
         var inv = fe_inv(acc);
         let back = points[lane].x;
         p.y = Fe(back[0], back[1], back[2], back[3], back[4], back[5], back[6], back[7],
@@ -173,10 +164,9 @@ fn search(
             let k = j - 1u;
             var inv_k = inv;
             if k > 0u {
-                let a = prod_a[k - 1u];
-                let b = prod_b[k - 1u];
-                let c = prod_c[k - 1u];
-                inv_k = fe_mul(inv, Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y));
+                let w = prod[k - 1u];
+                inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
                 inv = fe_mul_wide(inv, fe_sub_wide(table[k].x, p.x));
             }
             let q = table[k];
@@ -207,8 +197,13 @@ fn search(
                     step = select(centre + k, centre - k, minus);
                 }
                 check(x, lane, step);
+                // From uniform control flow, after every check, and with now at the last one of
+                // the round.
+                flush_checks(local_index, is_next);
             }
         }
     }
-    points[lane] = canonical_point(p);
+    if has_lane {
+        points[lane] = canonical_point(p);
+    }
 }

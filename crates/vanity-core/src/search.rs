@@ -31,7 +31,10 @@
 //! them by [`matcher`]. It only reports where
 //! a match was (lane, step, power of λ and pattern group). The CPU rebuilds the secret key from that,
 //! computes the public key again with k256 and checks the patterns itself before handing the
-//! key out as a [`Found`].
+//! key out as a [`Found`]. For prefixes, whose top word decides nearly everything, the GPU
+//! leaves even the matching to the CPU and reports every key whose top word may match, as a
+//! candidate without a group (see [`matcher::reports_candidates`]); that keeps the kernel
+//! smaller and faster, and the candidates that do not match are rare.
 
 use core::fmt;
 
@@ -67,12 +70,17 @@ pub const DEFAULT_BATCH: u32 = 32;
 /// The largest batch [`Search::with_batch`] accepts.
 pub const MAX_BATCH: u32 = 1024;
 
-/// The most matches one [`Search::advance`] can report. More than that are counted in
-/// [`Batch::dropped`] but lost.
+/// The most hits one [`Search::advance`] can report: matches, or for prefixes, points that
+/// may match, each for up to three keys (see the [module docs](self)). More than that are
+/// counted in [`Batch::dropped`] but lost.
 pub const HIT_CAPACITY: u32 = 4096;
 
 /// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, power, group.
 const HIT_WORDS: usize = 4;
+
+/// The group of a hit that is only a candidate, which the CPU has to match (`NO_MATCH` in the
+/// matcher's WGSL; see `shaders/check_candidates.wgsl`).
+const CANDIDATE: u32 = u32::MAX;
 
 /// λ, the cube root of 1 mod n that goes with `BETA` in `shaders/point.wgsl`:
 /// λ·(x, y) = (β·x, y). Big-endian.
@@ -131,8 +139,9 @@ impl fmt::Debug for Found {
 pub struct Batch {
     /// The matches, ordered by lane and step.
     pub found: Vec<Found>,
-    /// Matches the GPU saw but could not report, because more than [`HIT_CAPACITY`] keys
-    /// matched in one dispatch. Only very easy patterns get there.
+    /// Hits the GPU saw but could not report, because there were more than [`HIT_CAPACITY`] in
+    /// one dispatch: matches, or for prefixes, points that may match (up to three keys each).
+    /// Only very easy patterns get there.
     pub dropped: u32,
 }
 
@@ -442,7 +451,20 @@ impl Search {
         let mut found = Vec::with_capacity(stored as usize);
         for &[lane, step, power, group] in &words[1..].as_chunks::<HIT_WORDS>().0[..stored as usize]
         {
-            found.push(self.check(lane, start + u64::from(step), power, group as usize)?);
+            let step = start + u64::from(step);
+            if group != CANDIDATE {
+                found.extend(self.check(lane, step, power, Some(group as usize))?);
+                continue;
+            }
+            // A candidate's power is a set of bits, one for each power of λ that may match.
+            if power == 0 || power > 7 {
+                return Err(Error::new(ErrorKind::GpuMismatch).with_note(format!(
+                    "lane {lane}, step {step}: a candidate with powers {power:#b}"
+                )));
+            }
+            for p in (0..3).filter(|p| (power >> p) & 1 == 1) {
+                found.extend(self.check(lane, step, p, None)?);
+            }
         }
         found.sort_by_key(|key| (key.lane, key.step, key.power));
         Ok(Batch {
@@ -458,11 +480,19 @@ impl Search {
         Ok(words.as_chunks::<16>().0.to_vec())
     }
 
-    /// Turns a hit from the GPU into a key, after checking that its npub really matches.
-    fn check(&self, lane: u32, step: u64, power: u32, group: usize) -> Result<Found> {
+    /// Turns a hit from the GPU into a key, after checking that its npub really matches. A
+    /// candidate (`group` None, from shaders/check_candidates.wgsl) that does not match is
+    /// `None`; a hit that names a group it does not match is an error.
+    fn check(
+        &self,
+        lane: u32,
+        step: u64,
+        power: u32,
+        group: Option<usize>,
+    ) -> Result<Option<Found>> {
         let mismatch = |why: String| {
             Err(Error::new(ErrorKind::GpuMismatch).with_note(format!(
-                "lane {lane}, step {step}, power {power}, group {group}: {why}"
+                "lane {lane}, step {step}, power {power}, group {group:?}: {why}"
             )))
         };
         if lane >= self.threads || step >= self.position || power > 2 {
@@ -476,17 +506,22 @@ impl Search {
         };
         let npub = nip19::npub(&public_key);
         let matched = self.patterns.matching_group(&npub);
-        if matched != Some(group) {
-            return mismatch(format!("{npub} matches group {matched:?} on the CPU"));
-        }
-        Ok(Found {
+        let group = match (group, matched) {
+            (None, None) => return Ok(None),
+            (None, Some(matched)) => matched,
+            (Some(group), Some(matched)) if group == matched => group,
+            (Some(_), _) => {
+                return mismatch(format!("{npub} matches group {matched:?} on the CPU"));
+            }
+        };
+        Ok(Some(Found {
             lane,
             step,
             power,
             group,
             secret_key: secret_key.to_repr().into(),
             public_key,
-        })
+        }))
     }
 }
 
@@ -497,7 +532,13 @@ async fn create_pipeline(
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
     let constants = format!("const BATCH: u32 = {batch}u;\n");
-    let matcher = matcher::wgsl(patterns);
+    let (matcher, check) = if matcher::reports_candidates(patterns) {
+        (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
+    } else if matcher::queues_checks(patterns) {
+        (matcher::wgsl(patterns), shader::CHECK_QUEUED)
+    } else {
+        (matcher::wgsl(patterns), shader::CHECK)
+    };
     let source = [
         constants.as_str(),
         shader::U256,
@@ -505,6 +546,7 @@ async fn create_pipeline(
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
+        check,
     ]
     .join("\n");
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

@@ -21,8 +21,9 @@ const NO_MATCH: u32 = u32::MAX;
 #[test]
 fn checksum() {
     let xs = xs();
-    // A suffix needs the checksum, so the matcher brings npub_checksum along.
-    let patterns = Patterns::new(vec!["suffix:q".parse().unwrap()]).unwrap();
+    // A contains that reaches the checksum needs all of it, so the matcher brings
+    // npub_checksum along.
+    let patterns = Patterns::new(vec!["contains:qq".parse().unwrap()]).unwrap();
     let Some(got) = run(&xs, &patterns, "test_npub_checksum") else {
         return;
     };
@@ -201,7 +202,14 @@ fn run(xs: &[U256], patterns: &Patterns, entry_point: &str) -> Option<Vec<u32>> 
     } else {
         ""
     };
-    let source = [shader::U256, &matcher, KERNELS, checksum_kernel].join("\n");
+    let source = [
+        shader::U256,
+        shader::FIELD,
+        &matcher,
+        KERNELS,
+        checksum_kernel,
+    ]
+    .join("\n");
     // Binding 1 belongs to the search kernel; it only needs some buffer here.
     let unused = [0u32; 4];
     Some(common::run(
