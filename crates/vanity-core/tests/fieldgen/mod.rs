@@ -72,7 +72,8 @@ const HEADER: &str = "\
 // columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
 // a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
 // limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
-// half of a word borrows from the other), then pass every limb's carry one limb up.
+// half of a word borrows from the other), then pass every limb's carry one limb up, still on
+// the words: a few masks and shifts move both carries of a word at once.
 ";
 
 /// A WGSL expression and an upper bound of its value.
@@ -511,6 +512,58 @@ fn spread(b: &mut Body, s: &[V]) -> Vec<V> {
     r
 }
 
+/// Binds `let w{w} = words[w];` for words whose 16-bit halves are limbs 2w and 2w + 1, up to
+/// `max[2w]` and `max[2w + 1]`, and returns the Fe of [`spread`] on those limbs, with the
+/// bounds of its limbs. The carries are passed on the words themselves, without unpacking the
+/// limbs: in word w,
+///
+///     (w & 0x1fff1fff) + ((w & 0xe000) << 3) + (w_prev >> 29)
+///
+/// keeps the low 13 bits of both halves, moves the carry of the low half (its bits 13..15) to
+/// the bottom of the high half, and adds the carry of the previous word's high half (its bits
+/// 29..31) to the low half. As long as neither half of the result passes 16 bits (the limb
+/// bounds of spread, checked here), that is the same as spread and packing.
+fn spread_words(b: &mut Body, words: &[String], max: &[u64; N]) -> [u64; N] {
+    // The bounds, from spread on the unpacked limbs in a body that is thrown away. (That also
+    // checks that no half of a word can pass 16 bits.)
+    let mut unpacked = Body::default();
+    let s = unpack_words(&mut unpacked, words, max);
+    let r = spread(&mut unpacked, &s);
+    assert!(
+        r.iter().all(|l| l.max < 1 << 16),
+        "limbs must fit in 16 bits"
+    );
+    // The top limb's carry folds back into limb 0 (times FOLD_LOW, carried once more into limb
+    // 1 as t) and into limb 2, the low half of word 1.
+    for (w, e) in words.iter().enumerate() {
+        let _ = writeln!(b.out, "    let w{w} = {e};");
+    }
+    let last = WORDS - 1;
+    let _ = writeln!(b.out, "    let top = w{last} >> {}u;", 16 + BITS);
+    let _ = writeln!(b.out, "    let t = (w0 & {MASK}u) + top * {FOLD_LOW}u;");
+    let keep = format!("{:#x}u", MASK | (MASK << 16));
+    let up = format!("{:#x}u", 0xffff & !MASK);
+    let mut out = Vec::new();
+    for w in 0..WORDS {
+        let mut terms = vec![format!("((w{w} & {up}) << {}u)", 16 - BITS)];
+        if w == 0 {
+            terms.insert(0, format!("(w0 & {:#x}u)", MASK << 16));
+            terms.insert(0, format!("(t & {MASK}u)"));
+            terms.push(format!("((t >> {BITS}u) << 16u)"));
+        } else {
+            terms.insert(0, format!("(w{w} & {keep})"));
+            terms.push(format!("(w{} >> {}u)", w - 1, 16 + BITS));
+        }
+        if w == 1 {
+            terms.push(format!("(top << {FOLD_SHIFT}u)"));
+        }
+        let _ = writeln!(b.out, "    let r{w} = {};", terms.join(" + "));
+        out.push(format!("r{w}"));
+    }
+    let _ = writeln!(b.out, "    return Fe({});", out.join(", "));
+    bounds_of(&r)
+}
+
 pub fn p() -> BigUint {
     BigUint::parse_bytes(
         b"fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f",
@@ -637,15 +690,13 @@ fn fe_add(bounds: &[u64; N]) -> Generated {
     // Word by word: each half is the sum of two limbs, which stays below 2^16.
     let words: Vec<String> = (0..WORDS).map(|w| format!("a[{w}] + b[{w}]")).collect();
     let max: [u64; N] = std::array::from_fn(|k| 2 * bounds[k]);
-    let s = unpack_words(&mut b, &words, &max);
-    let r = spread(&mut b, &s);
-    ret(&mut b, &r);
+    let out = spread_words(&mut b, &words, &max);
     Generated {
         wgsl: format!(
             "// (a + b) mod p.\nfn fe_add(a: Fe, b: Fe) -> Fe {{\n{}}}\n",
             b.out
         ),
-        out: bounds_of(&r),
+        out,
     }
 }
 
@@ -659,9 +710,7 @@ fn fe_sub(bounds: &[u64; N]) -> Generated {
         .map(|w| format!("a[{w}] + {} - b[{w}]", offsets[w]))
         .collect();
     let max: [u64; N] = std::array::from_fn(|k| bounds[k] + d[k]);
-    let s = unpack_words(&mut b, &words, &max);
-    let r = spread(&mut b, &s);
-    ret(&mut b, &r);
+    let out = spread_words(&mut b, &words, &max);
     Generated {
         wgsl: format!(
             "// (a - b) mod p. Adds a multiple of p first (each limb of it at least the bound of\n\
@@ -669,7 +718,7 @@ fn fe_sub(bounds: &[u64; N]) -> Generated {
              fn fe_sub(a: Fe, b: Fe) -> Fe {{\n{}}}\n",
             b.out
         ),
-        out: bounds_of(&r),
+        out,
     }
 }
 
@@ -1236,16 +1285,14 @@ fn fe_sub2(bounds: &[u64; N]) -> Generated {
         .map(|w| format!("a[{w}] + {} - b[{w}] - c[{w}]", offsets[w]))
         .collect();
     let max: [u64; N] = std::array::from_fn(|k| bounds[k] + d[k]);
-    let s = unpack_words(&mut b, &words, &max);
-    let r = spread(&mut b, &s);
-    ret(&mut b, &r);
+    let out = spread_words(&mut b, &words, &max);
     Generated {
         wgsl: format!(
             "// (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.\n\
              fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {{\n{}}}\n",
             b.out
         ),
-        out: bounds_of(&r),
+        out,
     }
 }
 
