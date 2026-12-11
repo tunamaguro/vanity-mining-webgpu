@@ -35,3 +35,7 @@ pub const CHECK_QUEUED: &str = include_str!("shaders/check_queued.wgsl");
 /// matcher from [`crate::matcher::wgsl_candidates`]: for patterns where
 /// [`crate::matcher::reports_candidates`] holds.
 pub const CHECK_CANDIDATES: &str = include_str!("shaders/check_candidates.wgsl");
+
+/// EXPERIMENT: the search kernel split into a pipeline that makes public keys and one that
+/// matches them (`generate`, `check_pass`). Goes after [`SEARCH`] and its check.
+pub const SPLIT: &str = include_str!("shaders/split.wgsl");

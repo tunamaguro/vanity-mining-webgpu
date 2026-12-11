@@ -145,11 +145,63 @@ pub struct Batch {
     pub dropped: u32,
 }
 
+/// EXPERIMENT: how the kernel is laid out, from the environment variable `VANITY_PIPELINE`
+/// (`fused`, the default, `split`, `split-y` or `fused-y`; see `shaders/split.wgsl`).
+/// `VANITY_SPLIT_ROUNDS` sets the rounds per chunk of a split (default 1), and
+/// `VANITY_SPLIT_SKIP_CHECK=1` leaves out the check pass (for timing only).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pipeline {
+    Fused,
+    Split,
+    SplitY,
+    FusedY,
+}
+
+impl Pipeline {
+    pub fn from_env() -> Self {
+        match std::env::var("VANITY_PIPELINE").as_deref() {
+            Ok("split") => Self::Split,
+            Ok("split-y") => Self::SplitY,
+            Ok("fused-y") => Self::FusedY,
+            Ok("fused") | Err(_) => Self::Fused,
+            Ok(other) => panic!("unknown VANITY_PIPELINE {other:?}"),
+        }
+    }
+
+    fn mode(self) -> Option<u32> {
+        match self {
+            Self::Fused => None,
+            Self::Split => Some(0),
+            Self::SplitY => Some(1),
+            Self::FusedY => Some(2),
+        }
+    }
+
+    /// u32 words per point in the buffer between the passes.
+    fn words(self) -> u32 {
+        match self {
+            Self::Split => 10,
+            Self::SplitY => 20,
+            _ => 1,
+        }
+    }
+}
+
+/// EXPERIMENT: the second pipeline of a split and what goes with it.
+struct Split {
+    check: wgpu::ComputePipeline,
+    step_base: wgpu::Buffer,
+    xs: wgpu::Buffer,
+    chunk_rounds: u32,
+    skip_check: bool,
+}
+
 /// One search: its lanes' current points on the GPU and the pipeline that moves them.
 pub struct Search {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
+    split: Option<Split>,
     bind_group: wgpu::BindGroup,
     points: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -284,17 +336,53 @@ impl Search {
             count: None,
         };
         let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+        let layout_kind = Pipeline::from_env();
+        let chunk_rounds: u32 = std::env::var("VANITY_SPLIT_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let mut layout_entries = vec![
+            layout_entry(0, storage(false)),
+            layout_entry(1, wgpu::BufferBindingType::Uniform),
+            layout_entry(2, storage(true)),
+            layout_entry(3, storage(false)),
+            layout_entry(4, storage(true)),
+        ];
+        let mut buffers = vec![&points, &params, &checksum_table, &hits, &table];
+        let split_buffers = layout_kind.mode().map(|_| {
+            let xs_size = if matches!(layout_kind, Pipeline::FusedY) {
+                4
+            } else {
+                4 * u64::from(threads)
+                    * u64::from(chunk_rounds)
+                    * u64::from(2 * batch - 1)
+                    * u64::from(layout_kind.words())
+            };
+            let xs = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("xs"),
+                size: xs_size,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let step_base = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("step base"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            (xs, step_base)
+        });
+        if let Some((xs, step_base)) = &split_buffers {
+            layout_entries.push(layout_entry(5, storage(false)));
+            layout_entries.push(layout_entry(6, wgpu::BufferBindingType::Uniform));
+            buffers.push(xs);
+            buffers.push(step_base);
+        }
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("search"),
-            entries: &[
-                layout_entry(0, storage(false)),
-                layout_entry(1, wgpu::BufferBindingType::Uniform),
-                layout_entry(2, storage(true)),
-                layout_entry(3, storage(false)),
-                layout_entry(4, storage(true)),
-            ],
+            entries: &layout_entries,
         });
-        let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &checksum_table, &hits, &table]
+        let entries: Vec<wgpu::BindGroupEntry> = buffers
             .into_iter()
             .enumerate()
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -307,12 +395,44 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
+        let entry = if layout_kind == Pipeline::Fused {
+            "search"
+        } else {
+            "generate"
+        };
+        let pipeline = create_pipeline(
+            device,
+            &bind_group_layout,
+            &patterns,
+            batch,
+            layout_kind,
+            entry,
+        )
+        .await?;
+        let split = match (layout_kind, split_buffers) {
+            (Pipeline::Split | Pipeline::SplitY, Some((xs, step_base))) => Some(Split {
+                check: create_pipeline(
+                    device,
+                    &bind_group_layout,
+                    &patterns,
+                    batch,
+                    layout_kind,
+                    "check_pass",
+                )
+                .await?,
+                step_base,
+                xs,
+                chunk_rounds,
+                skip_check: std::env::var("VANITY_SPLIT_SKIP_CHECK").as_deref() == Ok("1"),
+            }),
+            _ => None,
+        };
 
         Ok(Self {
             device: device.clone(),
             queue: queue.clone(),
             pipeline,
+            split,
             bind_group,
             points,
             params,
@@ -350,7 +470,8 @@ impl Search {
         ]
         .iter()
         .map(|buffer| buffer.size())
-        .sum()
+        .sum::<u64>()
+            + self.split.as_ref().map_or(0, |split| split.xs.size())
     }
 
     /// Field elements per thread that share one inversion.
@@ -434,8 +555,36 @@ impl Search {
             .write_buffer(&self.params, 0, &to_bytes(&[rounds, self.batch]));
         self.queue.write_buffer(&self.hits, 0, &0u32.to_le_bytes());
 
+        if let Some(split) = &self.split {
+            let groups = self.threads.div_ceil(WORKGROUP_SIZE);
+            let mut done = 0;
+            while done < rounds {
+                let chunk = split.chunk_rounds.min(rounds - done);
+                self.queue
+                    .write_buffer(&self.params, 0, &to_bytes(&[chunk, self.batch]));
+                self.queue.write_buffer(
+                    &split.step_base,
+                    0,
+                    &to_bytes(&[done * self.points_per_round(), 0, 0, 0]),
+                );
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_bind_group(0, &self.bind_group, &[]);
+                    pass.set_pipeline(&self.pipeline);
+                    pass.dispatch_workgroups(groups, 1, 1);
+                    if !split.skip_check {
+                        pass.set_pipeline(&split.check);
+                        pass.dispatch_workgroups(groups, 1, 1);
+                    }
+                }
+                done += chunk;
+                self.queue.submit([encoder.finish()]);
+            }
+        }
+
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        if self.split.is_none() {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -530,8 +679,14 @@ async fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     patterns: &Patterns,
     batch: u32,
+    kind: Pipeline,
+    entry: &str,
 ) -> Result<wgpu::ComputePipeline> {
     let constants = format!("const BATCH: u32 = {batch}u;\n");
+    let split = kind
+        .mode()
+        .map(|mode| split_source(mode, kind.words()))
+        .unwrap_or_default();
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
@@ -547,6 +702,7 @@ async fn create_pipeline(
         matcher.as_str(),
         shader::SEARCH,
         check,
+        split.as_str(),
     ]
     .join("\n");
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -565,7 +721,7 @@ async fn create_pipeline(
         label: Some("search"),
         layout: Some(&layout),
         module: &module,
-        entry_point: Some("search"),
+        entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
     });
@@ -798,4 +954,40 @@ mod oneshot {
 
 fn to_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// EXPERIMENT: shaders/split.wgsl with its constants and the word-by-word loads and stores of
+/// the buffer between the passes.
+fn split_source(mode: u32, words: u32) -> String {
+    use core::fmt::Write as _;
+    let mut out = format!("const SPLIT_MODE: u32 = {mode}u;\nconst SPLIT_WORDS: u32 = {words}u;\n");
+    let w = &mut out;
+    let _ = writeln!(
+        w,
+        "fn store_point(x: Fe, y: Fe, step: u32, lanes: u32, lane: u32) {{"
+    );
+    let _ = writeln!(w, "    let i = step * SPLIT_WORDS * lanes + lane;");
+    for k in 0..10 {
+        let _ = writeln!(w, "    xs[i + {k}u * lanes] = x[{k}];");
+    }
+    if words == 20 {
+        for k in 0..10 {
+            let _ = writeln!(w, "    xs[i + {}u * lanes] = y[{k}];", k + 10);
+        }
+    }
+    let _ = writeln!(w, "}}");
+    for (name, offset) in [("load_x", 0), ("load_y", 10)] {
+        let _ = writeln!(w, "fn {name}(step: u32, lanes: u32, lane: u32) -> Fe {{");
+        if offset + 10 > words {
+            let _ = writeln!(w, "    return Fe();\n}}");
+            continue;
+        }
+        let _ = writeln!(w, "    let i = step * SPLIT_WORDS * lanes + lane;");
+        let loads: Vec<String> = (0..10)
+            .map(|k| format!("xs[i + {}u * lanes]", k + offset))
+            .collect();
+        let _ = writeln!(w, "    return Fe({});\n}}", loads.join(", "));
+    }
+    out.push_str(shader::SPLIT);
+    out
 }

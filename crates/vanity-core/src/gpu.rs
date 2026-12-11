@@ -59,6 +59,14 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("vanity-core"),
+                // EXPERIMENT: the split pipelines' buffer between the passes is large.
+                required_limits: wgpu::Limits {
+                    max_buffer_size: adapter.limits().max_buffer_size,
+                    max_storage_buffer_binding_size: adapter
+                        .limits()
+                        .max_storage_buffer_binding_size,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await?;
