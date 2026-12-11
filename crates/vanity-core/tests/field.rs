@@ -112,8 +112,8 @@ fn beta_to_u256_columns() {
         let mut carry = 0u64;
         for j in 0..16 {
             let mut t = plan.bias[j] as i64 + carry as i64;
-            for k in 0..N {
-                t += plan.coefficients[j][k] * i64::from(x[k]);
+            for (c, &limb) in plan.coefficients[j].iter().zip(&x) {
+                t += c * i64::from(limb);
             }
             let (lo, hi) = plan.ranges[j];
             assert!(
