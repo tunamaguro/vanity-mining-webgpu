@@ -174,24 +174,17 @@ fn limbs_sub2() {
     });
 }
 
-/// fe_top_word is the top word of the canonical value or 1 below it, on the GPU and on the
-/// CPU. The edge cases of [`limb_pairs`] include values where it is 1 below, from the fold of
-/// 2^256 and from the canonical value wrapping through p.
+/// fe_top_word is the top word of the canonical value or 1 below it, for limbs anywhere within
+/// the bounds of fe_sub2_raw's difference, which the candidate check estimates from before
+/// carrying. The edge cases of [`limb_pairs_within`] include values where it is 1 below, from
+/// the fold of 2^256 and from the canonical value wrapping through p.
 #[test]
 fn limbs_top_word() {
-    let (a, _) = limb_pairs();
-    let p = big(&P);
-    let expected: Vec<u32> = a.iter().map(|x| limbs::<8>(&(value(x) % &p))[7]).collect();
-    let mut seen = [false; 2];
-    for (x, &top) in a.iter().zip(&expected) {
-        let gap = top.wrapping_sub(top_word_estimate(x)) as usize;
-        assert!(gap < 2, "fe_top_word is {gap} below for {x:?}");
-        seen[gap] = true;
-    }
-    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
     let Some(gpu) = common::gpu() else {
         return;
     };
+    let bounds = fieldgen::sub2_bounds(&fieldgen::limb_bounds());
+    let (a, _) = limb_pairs_within(&bounds, &bounds);
     let words: Vec<u32> = a.iter().flat_map(fe_words).collect();
     let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
     let got = common::run(
@@ -202,27 +195,33 @@ fn limbs_top_word() {
         a.len() * 8,
         a.len() as u32,
     );
+    let p = big(&P);
+    let mut seen = [false; 2];
     for (i, x) in a.iter().enumerate() {
-        let (estimate, top) = (got[i * 8], got[i * 8 + 1]);
-        assert_eq!(top, expected[i], "fe_to_u256 for {x:?}");
-        assert_eq!(estimate, top_word_estimate(x), "fe_top_word for {x:?}");
+        let top = limbs::<8>(&(value(x) % &p))[7];
+        let gap = top.wrapping_sub(got[i * 8]) as usize;
+        assert!(gap < 2, "fe_top_word is {gap} below for {x:?}");
+        seen[gap] = true;
     }
+    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
 }
 
 /// fe_beta_top_words(a) gives, for BETA * a and BETA^2 * a, a range lo ..= lo + BETA_TOP_WIDTHS
-/// that holds the top word of the canonical value. Checked on the CPU (with the same arithmetic) for the cases
-/// of limb_pairs, which include every limb at its bound, 20000 more random limbs, and values
-/// whose BETA multiples sit right at, just below and just above a change of top word, in exact
-/// limbs and with multiples of p added; then the GPU against the CPU.
+/// that holds the top word of the canonical value. Checked on the CPU (with the same
+/// arithmetic) for limbs within the bounds of fe_sub2_raw's difference, which the candidate
+/// check estimates from before carrying: the cases of limb_pairs_within, which include every
+/// limb at its bound, 20000 more random limbs, and values whose BETA multiples sit right at,
+/// just below and just above a change of top word, in exact limbs and with multiples of p
+/// added; then the GPU against the CPU.
 #[test]
 fn limbs_beta_top_words() {
-    let bounds = fieldgen::limb_bounds();
+    let bounds = fieldgen::sub2_bounds(&fieldgen::limb_bounds());
     let plan = fieldgen::beta_top(&bounds);
     let p = big(&P);
     let beta = fieldgen::beta();
     // x = t * BETA^-m = t * BETA^(3 - m) has BETA^m * x = t.
     let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
-    let (mut cases, _) = limb_pairs();
+    let (mut cases, _) = limb_pairs_within(&bounds, &bounds);
     let mut rng = SplitMix64(0x11b7);
     let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
     for _ in 0..20000 {
@@ -430,14 +429,6 @@ fn limbs_suffix_fracs() {
             "fe_suffix_fracs for {x:?}"
         );
     }
-}
-
-/// What fe_top_word computes, from the generated WGSL's formula: limbs 17, 18 and 19 shifted
-/// to bit 224, wrapping.
-fn top_word_estimate(x: &Limbs) -> u32 {
-    (x[17] >> 3)
-        .wrapping_add(x[18] << 10)
-        .wrapping_add(x[19] << 23)
 }
 
 /// Runs `test_<name>` of limbs_test.wgsl on loose limbs and compares with

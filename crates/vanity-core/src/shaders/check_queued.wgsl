@@ -16,6 +16,9 @@
 // THRESHOLD 48 (5.3 KB) was the fastest on both GPUs. When nearly every x gets through, it
 // is slower than check.wgsl (8% on the UHD 770), which is why only some patterns use it.
 
+// suffix_fracs, fe_to_u256 and fe_beta_to_u256 need the usual limb bounds, so x is carried.
+const CHECK_UNCARRIED_X = false;
+
 // How many queued x make every thread take its share.
 const THRESHOLD: u32 = 48u;
 // flush_checks runs after each check, which adds at most one x for each of the 64 threads.

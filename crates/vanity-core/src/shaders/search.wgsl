@@ -189,7 +189,12 @@ fn search(
                     }
                     // For C - q this is minus the slope, which squares to the same.
                     let lambda = fe_mul_wide(inv_k, dy);
-                    x = fe_sub2(fe_sqr(lambda), p.x, q.x);
+                    // The top word estimates accept the wider limbs of this difference.
+                    // The next centre and the full GPU checks need the usual bounds.
+                    x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);
+                    if is_next || !CHECK_UNCARRIED_X {
+                        x = fe_spread2(x);
+                    }
                     if is_next {
                         p = FePoint(x, fe_sub(fe_mul_wide(lambda, fe_sub_wide(p.x, x)), p.y));
                         continue;

@@ -4,11 +4,13 @@
 // out whether it matches. Needs search.wgsl and the matcher from matcher::wgsl_candidates.
 //
 // With no multiplication by BETA, no fe_to_u256 and no matcher, the kernel is smaller: the UHD
-// 770 runs prefixes about a sixth faster this way. The ranges of fe_beta_top_words are about
-// 2^16 top words wide, which would make one key in 2^15 a candidate; fe_beta_top_words_fine
-// narrows them to a few dozen for the few that get through, so that only about one key in 2^27
-// is a candidate that does not match.
+// 770 runs prefixes about a sixth faster this way. Before carrying, fe_beta_top_words gives
+// ranges about 2^18 top words wide. For the few that get through, fe_beta_top_words_fine
+// narrows these to a few dozen, so only about one key in 2^27 is a false candidate.
 //
+// All three estimates are bounded for the limbs of fe_sub2_raw. No carry is needed here.
+const CHECK_UNCARRIED_X = true;
+
 // One candidate stands for all three keys of x: its power is a set of bits, bit m for
 // BETA^m * x. (Recording the three apart, from three places in the code, made the UHD 770
 // lose most of the gain under Vulkan.)
