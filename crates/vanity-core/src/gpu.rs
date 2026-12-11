@@ -59,8 +59,6 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("vanity-core"),
-                // For shader::FIELD_INT64, where the adapter has it.
-                required_features: adapter.features() & wgpu::Features::SHADER_INT64,
                 ..Default::default()
             })
             .await?;
@@ -69,27 +67,6 @@ impl Gpu {
             device,
             queue,
         })
-    }
-
-    /// The field arithmetic for this GPU's shaders: [`shader::FIELD_INT64`] on NVIDIA GPUs
-    /// with 64-bit integers in shaders, which multiply 32 x 32 -> 64 bits in one instruction
-    /// (on an RTX 4080 the search runs 9 to 15% faster with it), [`shader::FIELD`] on all
-    /// others. The Intel UHD 770 tried has 64-bit integers too, but emulates them, and its
-    /// search ran 8% (Vulkan) and 46% (DX12) slower with them.
-    ///
-    /// [`shader::FIELD`]: crate::shader::FIELD
-    /// [`shader::FIELD_INT64`]: crate::shader::FIELD_INT64
-    pub fn field(&self) -> &'static str {
-        const NVIDIA: u32 = 0x10de;
-        let int64 = self
-            .device
-            .features()
-            .contains(wgpu::Features::SHADER_INT64);
-        if int64 && self.adapter.get_info().vendor == NVIDIA {
-            crate::shader::FIELD_INT64
-        } else {
-            crate::shader::FIELD
-        }
     }
 }
 

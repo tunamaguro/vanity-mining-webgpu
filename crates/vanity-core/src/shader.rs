@@ -7,26 +7,11 @@
 pub const U256: &str = include_str!("shaders/u256.wgsl");
 
 /// Arithmetic mod secp256k1's field prime p (`fe_add`, `fe_mul`, `fe_inv`, ...) on the `Fe`
-/// limbs: field.wgsl with the generated field_limbs.wgsl and field_mul.wgsl. Goes after
-/// [`U256`]. Works on every GPU; [`crate::gpu::Gpu::field`] picks between this and
-/// [`FIELD_INT64`].
+/// limbs: field.wgsl with the generated field_limbs.wgsl. Goes after [`U256`].
 pub const FIELD: &str = concat!(
     include_str!("shaders/field.wgsl"),
     "\n",
-    include_str!("shaders/field_limbs.wgsl"),
-    "\n",
-    include_str!("shaders/field_mul.wgsl")
-);
-
-/// [`FIELD`] with the multiplications of field_mul_int64.wgsl, on 64-bit integers: needs a
-/// device with [`wgpu::Features::SHADER_INT64`], and is only faster where the GPU multiplies
-/// 32 x 32 -> 64 bits in one instruction.
-pub const FIELD_INT64: &str = concat!(
-    include_str!("shaders/field.wgsl"),
-    "\n",
-    include_str!("shaders/field_limbs.wgsl"),
-    "\n",
-    include_str!("shaders/field_mul_int64.wgsl")
+    include_str!("shaders/field_limbs.wgsl")
 );
 
 /// Points on secp256k1 (`Point`, `G`, `point_add`, `point_double`).

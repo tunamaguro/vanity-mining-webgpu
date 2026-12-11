@@ -156,35 +156,6 @@ fn limbs_mul_wide() {
     check_limbs_on("mul_wide", pairs, |x, y, _, p| (x * y) % p);
 }
 
-/// fe_mul, fe_sqr and fe_mul_wide of field_mul_int64.wgsl like the tests above, on any GPU
-/// with 64-bit integers in shaders (not only those that Gpu::field gives them to).
-#[test]
-fn int64_mul() {
-    if !has_int64() {
-        return;
-    }
-    let field = shader::FIELD_INT64;
-    check_field_with(field, "fe_mul", |x, y, p| (x * y) % p);
-    check_field_with(field, "fe_sqr", |x, _, p| (x * x) % p);
-    check_limbs_with(field, "mul", limb_pairs(), |x, y, _, p| (x * y) % p);
-    check_limbs_with(field, "sqr", limb_pairs(), |x, _, _, p| (x * x) % p);
-    let bounds = fieldgen::limb_bounds();
-    let pairs = limb_pairs_within(&bounds, &fieldgen::wide_bounds(&bounds));
-    check_limbs_with(field, "mul_wide", pairs, |x, y, _, p| (x * y) % p);
-}
-
-/// Whether the test GPU can run shader::FIELD_INT64 (with a note when it cannot).
-fn has_int64() -> bool {
-    let Some(gpu) = common::gpu() else {
-        return false;
-    };
-    let has = gpu.device.features().contains(wgpu::Features::SHADER_INT64);
-    if !has {
-        eprintln!("skipping: the GPU has no 64-bit integers in shaders");
-    }
-    has
-}
-
 #[test]
 fn limbs_add_wide() {
     check_limbs("add_wide", |x, y, p| (x + y) % p);
@@ -479,16 +450,6 @@ fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> B
 /// where a and b are the values of case i and c that of a at the other end (case n - 1 - i).
 fn check_limbs_on(
     name: &str,
-    cases: (Vec<Limbs>, Vec<Limbs>),
-    reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
-) {
-    check_limbs_with(shader::FIELD, name, cases, reference);
-}
-
-/// [`check_limbs_on`] with `field` for shader::FIELD.
-fn check_limbs_with(
-    field: &str,
-    name: &str,
     (a, b): (Vec<Limbs>, Vec<Limbs>),
     reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
 ) {
@@ -497,7 +458,7 @@ fn check_limbs_with(
     };
     let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
     let (a_words, b_words) = (words(&a), words(&b));
-    let source = [shader::U256, field, LIMB_KERNELS].join("\n");
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
     let got = common::run(
         gpu,
         &source,
@@ -604,19 +565,9 @@ fn fe_from(value: &BigUint) -> Limbs {
 
 /// Runs `test_<name>` on field elements and compares with `reference(a, b, p)`.
 fn check_field(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
-    check_field_with(shader::FIELD, name, reference);
-}
-
-/// [`check_field`] with `field` for shader::FIELD.
-fn check_field_with(
-    field: &str,
-    name: &str,
-    reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint,
-) {
     let p = big(&P);
     let (a, b) = pairs(&field_edges(), |rng| limbs(&(big(&rng.u256()) % &p)));
-    let source = [shader::U256, field, KERNELS].join("\n");
-    let Some(got) = common::run_pairs(&source, &format!("test_{name}"), &a, &b, 8) else {
+    let Some(got) = run(&format!("test_{name}"), &a, &b) else {
         return;
     };
     let expected: Vec<u32> = a
@@ -625,6 +576,11 @@ fn check_field_with(
         .flat_map(|(x, y)| limbs::<8>(&reference(&big(x), &big(y), &p)))
         .collect();
     check(name, &a, &b, &got, &expected, 8);
+}
+
+fn run(entry_point: &str, a: &[U256], b: &[U256]) -> Option<Vec<u32>> {
+    let source = [shader::U256, shader::FIELD, KERNELS].join("\n");
+    common::run_pairs(&source, entry_point, a, b, 8)
 }
 
 /// Reduced values that tend to hit carries, borrows and the reduction's corner cases.
