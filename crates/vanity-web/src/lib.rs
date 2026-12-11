@@ -231,7 +231,11 @@ impl BatchTuner {
     /// The batches timed so far, in order.
     #[wasm_bindgen(getter, js_name = timedBatches)]
     pub fn timed_batches(&self) -> Vec<u32> {
-        self.0.timed().iter().map(|&(batch, _)| batch).collect()
+        self.0
+            .timed()
+            .iter()
+            .map(|&(setup, _)| setup.batch)
+            .collect()
     }
 
     /// Their keys per second.
@@ -243,13 +247,14 @@ impl BatchTuner {
     /// Says that a searcher could not be created with the batch `record` asked for. Returns the
     /// batch to create it with instead, the fastest one timed before.
     pub fn failed(&mut self) -> u32 {
-        self.0.failed()
+        self.0.failed().batch
     }
 
     /// Records a dispatch of `rounds` rounds that took `seconds`. Returns the batch to create the
     /// next searcher with if it changes, or `undefined`.
     pub fn record(&mut self, rounds: u32, seconds: f64) -> Option<u32> {
-        self.0.record(rounds, seconds)
+        // The tuner keeps the threads here (no with_max_threads), so a new setup is a new batch.
+        self.0.record(rounds, seconds).map(|setup| setup.batch)
     }
 }
 

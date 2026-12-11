@@ -10,7 +10,7 @@ use vanity_core::Result;
 use vanity_core::gpu::{self, Gpu};
 use vanity_core::pattern::{Condition, Group, Kind, Patterns};
 use vanity_core::search::{Found, MAX_BATCH, MAX_THREADS, Search};
-use vanity_core::tune::BatchTuner;
+use vanity_core::tune::{BatchTuner, MAX_TUNED_THREADS, Setup};
 
 /// How long one GPU dispatch should take. Long enough that waiting for the result costs
 /// little, short enough to stay far from the GPU timeout of the operating system (about 2 s
@@ -23,8 +23,8 @@ const MAX_STEPS: u32 = 1 << 16;
 /// How often the progress line is redrawn.
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
-/// Enough to keep an RTX 4080 busy (it levels off at about 6M keys/s from 65536 threads),
-/// while one key per thread still takes an Intel iGPU only about 0.3 s.
+/// Where the search starts: one round takes an Intel UHD 770 about 0.1 s (at a batch of 64),
+/// while a long search on a larger GPU tries more (an RTX 4080 is 7% faster with 262144).
 const DEFAULT_THREADS: u32 = 65536;
 
 const HELP: &str = "\
@@ -43,10 +43,12 @@ Patterns:
 Options:
   -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
   -n, --count <N>        Stop after N keys (default 1)
-      --threads <N>      GPU threads, each walking its own run of keys (default 65536)
+      --threads <N>      GPU threads, each walking its own run of keys. Without this option
+                         the search starts at 65536, and if it is expected to take more than
+                         five minutes, it also tries more threads and keeps the fastest
       --batch <N>        Batch size of the GPU search, 1 to 1024. A larger batch takes fewer
                          operations per key but more GPU memory per thread. Without this
-                         option the search uses 32, and if it is expected to take more than
+                         option the search uses 64, and if it is expected to take more than
                          five minutes, it tries larger batches and keeps the fastest
       --list-adapters    List the GPUs that wgpu can see, and exit
   -h, --help             Print this help
@@ -76,7 +78,8 @@ struct Args {
     patterns: Vec<PatternArg>,
     format: Format,
     count: u64,
-    threads: u32,
+    /// `None`: start at DEFAULT_THREADS, and let a long search try more (see vanity_core::tune).
+    threads: Option<u32>,
     /// `None`: let the search pick (see vanity_core::tune).
     batch: Option<u32>,
 }
@@ -133,7 +136,7 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
         patterns: Vec::new(),
         format: Format::Npub,
         count: 1,
-        threads: DEFAULT_THREADS,
+        threads: None,
         batch: None,
     };
     let mut parser = lexopt::Parser::from_env();
@@ -168,8 +171,9 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
                 }
             }
             Long("threads") => {
-                args.threads = parser.value()?.parse()?;
-                if !(1..=MAX_THREADS).contains(&args.threads) {
+                let threads = parser.value()?.parse()?;
+                args.threads = Some(threads);
+                if !(1..=MAX_THREADS).contains(&threads) {
                     return Err(format!("--threads must be between 1 and {MAX_THREADS}").into());
                 }
             }
@@ -213,16 +217,24 @@ async fn run(args: &Args) -> Result<()> {
         human(expected)
     );
 
-    // One tuner for the whole run: after a key, the search starts over with the batch it has.
+    // One tuner for the whole run: after a key, the search starts over with the setup it has.
+    let threads = args.threads.unwrap_or(DEFAULT_THREADS);
     let mut tuner = match args.batch {
-        Some(batch) => BatchTuner::fixed(args.threads, batch),
-        None => BatchTuner::new(
-            args.threads,
-            TARGET_DISPATCH.as_secs_f64(),
-            args.count as f64 * expected,
-        ),
+        Some(batch) => BatchTuner::fixed(threads, batch),
+        None => {
+            let tuner = BatchTuner::new(
+                threads,
+                TARGET_DISPATCH.as_secs_f64(),
+                args.count as f64 * expected,
+            );
+            // Without --threads, a long search also tries more threads.
+            match args.threads {
+                Some(_) => tuner,
+                None => tuner.with_max_threads(MAX_TUNED_THREADS, expected),
+            }
+        }
     };
-    let mut search = Search::random_with_batch(&gpu, patterns, args.threads, tuner.batch()).await?;
+    let mut search = Search::random_with_batch(&gpu, patterns, threads, tuner.batch()).await?;
     let mut progress = Progress::new(expected);
     let mut steps = 1;
     let mut found = 0;
@@ -246,24 +258,30 @@ async fn run(args: &Args) -> Result<()> {
             search.reseed();
         }
 
-        if let Some(batch) = tuner.record(steps, took.as_secs_f64()) {
-            let points = search.points_per_round();
+        if let Some(setup) = tuner.record(steps, took.as_secs_f64()) {
+            let keys = search.keys_per_advance(steps);
             let patterns = search.patterns().clone();
             // The old buffers go before the new ones are made.
             drop(search);
-            search = match Search::random_with_batch(&gpu, patterns.clone(), args.threads, batch)
-                .await
-            {
-                Ok(search) => search,
-                Err(error) => {
-                    let fallback = tuner.failed();
-                    progress.clear();
-                    eprintln!("batch {batch} failed, staying at {fallback}: {error}");
-                    Search::random_with_batch(&gpu, patterns, args.threads, fallback).await?
-                }
-            };
+            search =
+                match Search::random_with_batch(&gpu, patterns.clone(), setup.threads, setup.batch)
+                    .await
+                {
+                    Ok(search) => search,
+                    Err(error) => {
+                        let fallback = tuner.failed();
+                        progress.clear();
+                        eprintln!(
+                            "{} failed, staying at {}: {error}",
+                            describe(setup),
+                            describe(fallback)
+                        );
+                        Search::random_with_batch(&gpu, patterns, fallback.threads, fallback.batch)
+                            .await?
+                    }
+                };
             // As many keys per dispatch as before, so about as long.
-            steps = (steps * points / search.points_per_round()).max(1);
+            steps = (keys / search.keys_per_advance(1)).clamp(1, u64::from(MAX_STEPS)) as u32;
         } else {
             steps = next_steps(steps, took);
         }
@@ -274,13 +292,18 @@ async fn run(args: &Args) -> Result<()> {
                 let timed: Vec<String> = tuner
                     .timed()
                     .iter()
-                    .map(|&(batch, rate)| format!("{batch}: {} keys/s", human(rate)))
+                    .map(|&(setup, rate)| format!("{}: {} keys/s", describe(setup), human(rate)))
                     .collect();
-                eprintln!("batch {} (timed {})", tuner.batch(), timed.join(", "));
+                eprintln!("{} (timed {})", describe(tuner.setup()), timed.join(", "));
             }
         }
         progress.show();
     }
+}
+
+/// "batch 128, 262144 threads".
+fn describe(setup: Setup) -> String {
+    format!("batch {}, {} threads", setup.batch, setup.threads)
 }
 
 /// The pattern arguments as groups, in the order they were given.

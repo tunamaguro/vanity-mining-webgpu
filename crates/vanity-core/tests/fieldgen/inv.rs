@@ -1,6 +1,7 @@
 //! fe_inv by safegcd (Bernstein and Yang, "Fast constant-time gcd computation and modular
 //! inversion"), as libsecp256k1's constant-time modinv32 does it, on 14-bit limbs instead of
-//! 30-bit ones so that WGSL needs nothing wider than i32.
+//! 30-bit ones so that WGSL needs nothing wider than i32. Unlike modinv32, it stops early once
+//! g is 0 (see [`EARLY_BATCHES`]), so its time depends a little on the input.
 //!
 //! [`reference`] runs the same steps on the CPU with every bound the WGSL relies on checked.
 
@@ -26,6 +27,12 @@ pub const STEPS: u32 = IB;
 /// variant of divstep (zeta starting at -1, that is delta at 1/2; libsecp256k1 proves the
 /// bound in doc/safegcd_implementation.md).
 pub const BATCHES: u32 = 590u32.div_ceil(STEPS);
+
+/// The batch after which fe_inv stops if g is 0 already. Random inputs need 517 divsteps on
+/// average, and in 200000 tries at most 534; after 38 · 14 = 532, only about one in 30000 has
+/// g left, and one warp of 32 in 1000 runs the last 5 batches. With g at 0, those would only
+/// add multiples of p to d (and change e, which is not used).
+pub const EARLY_BATCHES: u32 = 38;
 
 /// p^-1 mod 2^STEPS.
 fn p_inv() -> i64 {
@@ -131,7 +138,10 @@ pub fn reference(x: &BigUint) -> BigUint {
     e[0] = 1;
     let mut zeta = -1;
     let (low, high) = (-2 * BigInt::from(p.clone()), BigInt::from(p.clone()));
-    for _ in 0..BATCHES {
+    for batch in 0..BATCHES {
+        if batch == EARLY_BATCHES && value(&g) == BigInt::from(0) {
+            break;
+        }
         let t;
         (zeta, t) = divsteps(zeta, f[0], g[0]);
         let [u, v, q, r] = t;
@@ -267,11 +277,12 @@ pub fn fe_inv() -> String {
     let _ = writeln!(
         w,
         "// The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the\n\
-         // constant-time form of libsecp256k1's modinv32: {BATCHES} batches of {STEPS} divsteps \
-         ({} >= 590,\n\
-         // enough for any input below 2^256). A batch works out its divsteps on the low limbs of\n\
-         // f and g alone, as a 2x2 matrix (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS},\n\
-         // then applies it to f, g and to d, e (which keep d * a = f and e * a = g mod p), each\n\
+         // form of libsecp256k1's modinv32: {BATCHES} batches of {STEPS} divsteps ({} >= 590, enough\n\
+         // for any input below 2^256), but it stops after {EARLY_BATCHES} if g is 0 by then, as it\n\
+         // almost always is (see EARLY_BATCHES in tests/fieldgen/inv.rs).\n\
+         // A batch works out its divsteps on the low limbs of f and g alone, as a 2x2 matrix\n\
+         // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS}, then applies it to f, g\n\
+         // and to d, e (which keep d * a = f and e * a = g mod p), each\n\
          // divided by 2^{STEPS}: one limb shifted out. For d and e, a multiple of p is added first\n\
          // to make that division exact.\n\
          // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:\n\
@@ -362,6 +373,19 @@ pub fn fe_inv() -> String {
     let _ = writeln!(
         w,
         "    for (var batch = 0u; batch < {BATCHES}u; batch++) {{"
+    );
+    let _ = writeln!(
+        w,
+        "        // After {EARLY_BATCHES} batches g is 0 but for about one input in 30000, and the\n\
+         \x20       // last batches would only add multiples of p to d."
+    );
+    let g_words = (0..IN.div_ceil(2))
+        .map(|k| format!("g[{k}]"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let _ = writeln!(
+        w,
+        "        if batch == {EARLY_BATCHES}u && ({g_words}) == 0u {{\n            break;\n        }}"
     );
     // Limb k of a packed signed value (the top limb is a word of its own).
     let limb = |name: &str, k: usize| -> String {

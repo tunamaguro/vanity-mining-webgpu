@@ -141,3 +141,12 @@ fn test_sub2(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     store_result(i, fe_to_u256(fe_sub2(a[i], b[i], a[n - 1u - i])));
 }
+
+@compute @workgroup_size(64)
+fn test_beta_to_u256(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&a) {
+        return;
+    }
+    store_result(i, fe_beta_to_u256(a[i]));
+}

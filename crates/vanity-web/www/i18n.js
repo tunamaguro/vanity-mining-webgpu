@@ -66,7 +66,7 @@ const MESSAGES = {
     batch: "Batch size",
     auto: "Auto",
     batchHint:
-      "A larger batch takes fewer operations per key but more GPU memory per thread. Auto uses 32, and if the search is expected to take more than five minutes, it tries larger batches and keeps the fastest.",
+      "A larger batch takes fewer operations per key but more GPU memory per thread. Auto uses 64, and if the search is expected to take more than five minutes, it tries larger batches and keeps the fastest.",
     start: "Start",
     stop: "Stop",
     resultsHeading: "Keys",
@@ -164,7 +164,7 @@ const MESSAGES = {
     batch: "バッチサイズ",
     auto: "自動",
     batchHint:
-      "バッチを大きくすると鍵 1 つあたりの演算は減りますが、スレッドごとに使う GPU メモリが増えます。自動では 32 を使い、探索に 5 分以上かかる見込みのときは、より大きなバッチを試して最も速いものを使います。",
+      "バッチを大きくすると鍵 1 つあたりの演算は減りますが、スレッドごとに使う GPU メモリが増えます。自動では 64 を使い、探索に 5 分以上かかる見込みのときは、より大きなバッチを試して最も速いものを使います。",
     start: "開始",
     stop: "停止",
     resultsHeading: "見つかった鍵",

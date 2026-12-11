@@ -88,6 +88,46 @@ fn limbs_to_u256() {
     check_limbs("to_u256", |x, _, p| x % p);
 }
 
+/// fe_beta_to_u256 is BETA * a made canonical, for limbs anywhere within the bounds.
+#[test]
+fn limbs_beta_to_u256() {
+    let beta = fieldgen::beta();
+    check_limbs("beta_to_u256", |x, _, p| (x * &beta) % p);
+}
+
+/// The same on the CPU, column by column as the generated code adds them, for many more limbs
+/// than the GPU test: every column stays in its range, and the result is BETA * a mod p.
+#[test]
+fn beta_to_u256_columns() {
+    let bounds = fieldgen::limb_bounds();
+    let plan = fieldgen::beta_direct(&bounds);
+    let (a, _) = limb_cases(&bounds, 0xbe7a);
+    let mut rng = SplitMix64(0xbe7b);
+    let random = (0..50_000)
+        .map(|_| -> Limbs { std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32) });
+    let p = big(&P);
+    let beta = fieldgen::beta();
+    for x in a.into_iter().chain(random) {
+        let mut low = BigUint::ZERO;
+        let mut carry = 0u64;
+        for j in 0..16 {
+            let mut t = plan.bias[j] as i64 + carry as i64;
+            for (c, &limb) in plan.coefficients[j].iter().zip(&x) {
+                t += c * i64::from(limb);
+            }
+            let (lo, hi) = plan.ranges[j];
+            assert!(
+                (lo as i64..=hi as i64).contains(&t),
+                "column {j} = {t} for {x:?}"
+            );
+            low += BigUint::from(t as u64 & 0xffff) << (16 * j);
+            carry = t as u64 >> 16;
+        }
+        let total = low + (BigUint::from(carry) << 256u32);
+        assert_eq!(total % &p, value(&x) * &beta % &p, "for {x:?}");
+    }
+}
+
 #[test]
 fn limbs_add() {
     check_limbs("add", |x, y, p| (x + y) % p);
@@ -570,6 +610,18 @@ fn field_edges() -> Vec<U256> {
         pow2(247) - 1u8,
         pow2(247),
         pow2(256) - pow2(247),
+        // Two of the few inputs whose inverse needs more than the 532 divsteps after which
+        // fe_inv stops if it can (533 and 534; see EARLY_BATCHES in tests/fieldgen/inv.rs).
+        BigUint::parse_bytes(
+            b"10235d2803d75e0cd8a1ca65aaa6f3b0abb089bdb2975257d8d33d48940a0933",
+            16,
+        )
+        .unwrap(),
+        BigUint::parse_bytes(
+            b"e0b9fea5b638a23efb375c855ecf9cfa61e290a6ee8c7d43704abe2125145579",
+            16,
+        )
+        .unwrap(),
     ];
     let mut edges: Vec<U256> = values.iter().map(limbs).collect();
     edges.extend([[0xaaaa_aaaa; 8], [0x5555_5555; 8], [0xffff_0000; 8]]);

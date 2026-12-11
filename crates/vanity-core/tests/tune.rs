@@ -1,8 +1,8 @@
-//! Checks `vanity_core::tune` against simulated devices: each batch has a fixed speed, and the
-//! caller's loop is the one the command line and the web page run.
+//! Checks `vanity_core::tune` against simulated devices: each batch and number of threads has a
+//! fixed speed, and the caller's loop is the one the command line and the web page run.
 
 use vanity_core::search::DEFAULT_BATCH;
-use vanity_core::tune::{BatchTuner, MAX_TUNED_BATCH};
+use vanity_core::tune::{BatchTuner, MAX_TUNED_BATCH, Setup};
 
 const THREADS: u32 = 65536;
 /// The command line's and the web page's target dispatch time.
@@ -10,14 +10,21 @@ const TARGET: f64 = 0.2;
 /// What waiting for a dispatch's result costs, on top of the work.
 const OVERHEAD: f64 = 0.002;
 
-/// A device that checks `rate(batch) * clock(t)` keys per second `t` seconds after it started
-/// on the current batch (a GPU takes a while to reach its full clock after idling, as it does
-/// while a pipeline is built).
+/// A device that checks `rate(batch) * scale(threads) * clock(t)` keys per second `t` seconds
+/// after it started on the current setup (a GPU takes a while to reach its full clock after
+/// idling, as it does while a pipeline is built).
 struct Device {
     rate: fn(u32) -> f64,
+    /// How much faster than with [`THREADS`] it is with this many threads.
+    scale: fn(u32) -> f64,
     clock: fn(f64) -> f64,
     /// The largest batch a search can be built with.
     max_batch: u32,
+}
+
+/// As fast with any number of threads.
+fn flat(_: u32) -> f64 {
+    1.0
 }
 
 /// Full speed from the start.
@@ -35,30 +42,37 @@ fn ramp(t: f64) -> f64 {
     (0.4 + t / 10.0).min(1.0)
 }
 
-/// Runs the caller's loop for `seconds` of simulated time, and returns the batches the tuner
+/// Points per round of a setup.
+fn points(setup: Setup) -> f64 {
+    f64::from(setup.threads) * f64::from(2 * setup.batch - 1)
+}
+
+/// Runs the caller's loop for `seconds` of simulated time, and returns the setups the tuner
 /// switched to, in order, and when it settled.
-fn run(device: &Device, tuner: &mut BatchTuner, seconds: f64) -> (Vec<u32>, Option<f64>) {
+fn run(device: &Device, tuner: &mut BatchTuner, seconds: f64) -> (Vec<Setup>, Option<f64>) {
     let mut switches = Vec::new();
     let mut settled = None;
     let mut steps = 1u32;
     let mut clock = 0.0;
-    // When the current batch started.
+    // When the current setup started.
     let mut since = 0.0;
     while clock < seconds {
-        let batch = tuner.batch();
-        let keys = f64::from(THREADS) * f64::from(steps) * f64::from(3 * (2 * batch - 1));
-        let rate = (device.rate)(batch) * (device.clock)(clock - since);
+        let setup = tuner.setup();
+        let keys = 3.0 * points(setup) * f64::from(steps);
+        let rate = (device.rate)(setup.batch)
+            * (device.scale)(setup.threads)
+            * (device.clock)(clock - since);
         let took = keys / rate + OVERHEAD;
         clock += took;
         if let Some(mut next) = tuner.record(steps, took) {
-            assert_ne!(next, batch);
-            if next > device.max_batch {
+            assert_ne!(next, setup);
+            if next.batch > device.max_batch {
                 next = tuner.failed();
                 assert!(tuner.is_settled());
             }
             switches.push(next);
             since = clock;
-            steps = (steps * (2 * batch - 1) / (2 * next - 1)).max(1);
+            steps = ((f64::from(steps) * points(setup) / points(next)) as u32).max(1);
         } else {
             let ratio = (TARGET / took).clamp(0.5, 2.0);
             steps = ((f64::from(steps) * ratio).round() as u32).clamp(1, 1 << 16);
@@ -70,34 +84,57 @@ fn run(device: &Device, tuner: &mut BatchTuner, seconds: f64) -> (Vec<u32>, Opti
     (switches, settled)
 }
 
+/// The batches of `setups`, after checking that they all have [`THREADS`] threads.
+fn batches(setups: &[Setup]) -> Vec<u32> {
+    assert!(setups.iter().all(|setup| setup.threads == THREADS));
+    setups.iter().map(|setup| setup.batch).collect()
+}
+
 /// A long search: an hour at any of these speeds.
 fn long() -> f64 {
     3600.0 * 30e9
 }
 
+/// Like an RTX 4080: faster up to a batch of 128, and much slower at 256.
+fn rtx_batch(batch: u32) -> f64 {
+    match batch {
+        64 => 20.5e9,
+        96 => 21.1e9,
+        128 => 21.6e9,
+        _ => 13e9,
+    }
+}
+
+/// Like an RTX 4080: faster with more threads up to about a million.
+fn rtx_threads(threads: u32) -> f64 {
+    match threads {
+        65536 => 1.0,
+        131072 => 1.04,
+        262144 => 1.07,
+        524288 => 1.09,
+        1048576 => 1.10,
+        _ => 1.09,
+    }
+}
+
 #[test]
 fn faster_with_larger_batches() {
-    // Like an RTX 4080: faster up to 128, and much slower at 256.
     for clock in [steady, jump, ramp] {
         let device = Device {
-            rate: |batch| match batch {
-                32 => 18.5e9,
-                64 => 20.5e9,
-                128 => 21.5e9,
-                _ => 13e9,
-            },
+            rate: rtx_batch,
+            scale: flat,
             clock,
             max_batch: 1024,
         };
         let mut tuner = BatchTuner::new(THREADS, TARGET, long());
         let (switches, settled) = run(&device, &mut tuner, 80.0);
-        assert_eq!(switches, [64, 128, MAX_TUNED_BATCH, 128]);
+        assert_eq!(batches(&switches), [96, MAX_TUNED_BATCH]);
         assert_eq!(tuner.batch(), 128);
         let settled = settled.expect("settles");
         assert!(settled < 40.0, "settled after {settled} s");
-        let batches: Vec<u32> = tuner.timed().iter().map(|&(batch, _)| batch).collect();
-        assert_eq!(batches, [32, 64, 128, 256]);
-        for &(batch, rate) in tuner.timed() {
+        let timed: Vec<Setup> = tuner.timed().iter().map(|&(setup, _)| setup).collect();
+        assert_eq!(batches(&timed), [64, 96, 128]);
+        for &(Setup { batch, .. }, rate) in tuner.timed() {
             let expected = (device.rate)(batch);
             assert!(
                 (rate / expected - 1.0).abs() < 0.03,
@@ -112,27 +149,29 @@ fn stops_at_the_largest_batch() {
     // Faster with every batch: the tuner does not go beyond MAX_TUNED_BATCH.
     let device = Device {
         rate: |batch| 10e9 + f64::from(batch) * 1e7,
+        scale: flat,
         clock: steady,
         max_batch: 1024,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 60.0);
-    assert_eq!(switches, [64, 128, MAX_TUNED_BATCH]);
+    assert_eq!(batches(&switches), [96, MAX_TUNED_BATCH]);
     assert!(tuner.is_settled());
     assert_eq!(tuner.batch(), MAX_TUNED_BATCH);
 }
 
 #[test]
 fn back_to_the_default() {
-    // Like an Intel UHD 770: a little slower at 64, and one round at 128 would be too long.
+    // Like an Intel UHD 770: a little slower at 96, and one round at 128 would be too long.
     let device = Device {
-        rate: |batch| if batch == 32 { 245e6 } else { 238e6 },
+        rate: |batch| if batch == 64 { 240e6 } else { 236e6 },
+        scale: flat,
         clock: jump,
         max_batch: 1024,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 20.0);
-    assert_eq!(switches, [64, 32]);
+    assert_eq!(batches(&switches), [96, DEFAULT_BATCH]);
     assert!(tuner.is_settled());
     assert_eq!(tuner.batch(), DEFAULT_BATCH);
 }
@@ -141,41 +180,44 @@ fn back_to_the_default() {
 fn back_to_the_peak() {
     let device = Device {
         rate: |batch| match batch {
-            32 => 10e9,
-            64 => 12e9,
+            64 => 10e9,
+            96 => 12e9,
             _ => 11e9,
         },
+        scale: flat,
         clock: steady,
         max_batch: 1024,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 20.0);
-    assert_eq!(switches, [64, 128, 64]);
-    assert_eq!(tuner.batch(), 64);
+    assert_eq!(batches(&switches), [96, 128, 96]);
+    assert_eq!(tuner.batch(), 96);
 }
 
 #[test]
 fn larger_batches_that_fail() {
     let device = Device {
         rate: |batch| f64::from(batch) * 1e9,
+        scale: flat,
         clock: steady,
-        max_batch: 64,
+        max_batch: 96,
     };
     let mut tuner = BatchTuner::new(THREADS, TARGET, long());
     let (switches, _) = run(&device, &mut tuner, 30.0);
-    assert_eq!(switches, [64, 64]);
-    assert_eq!(tuner.batch(), 64);
+    assert_eq!(batches(&switches), [96, 96]);
+    assert_eq!(tuner.batch(), 96);
 }
 
 #[test]
 fn short_searches_keep_the_default() {
     let device = Device {
         rate: |batch| f64::from(batch) * 1e9,
+        scale: flat,
         clock: steady,
         max_batch: 1024,
     };
     // A few minutes at the default batch.
-    let mut tuner = BatchTuner::new(THREADS, TARGET, 200.0 * 32e9);
+    let mut tuner = BatchTuner::new(THREADS, TARGET, 200.0 * 64e9);
     let (switches, settled) = run(&device, &mut tuner, 20.0);
     assert!(switches.is_empty());
     assert!(settled.is_some());
@@ -184,9 +226,10 @@ fn short_searches_keep_the_default() {
 
 #[test]
 fn slow_devices_keep_the_default() {
-    // One round at 32 takes about 0.2 s already, so one at 64 would be over the target.
+    // One round at 64 takes about 0.4 s already, so one at 96 would be over the target.
     let device = Device {
         rate: |_| 60e6,
+        scale: flat,
         clock: steady,
         max_batch: 1024,
     };
@@ -201,6 +244,7 @@ fn slow_devices_keep_the_default() {
 fn fixed() {
     let device = Device {
         rate: |batch| f64::from(batch) * 1e9,
+        scale: flat,
         clock: steady,
         max_batch: 1024,
     };
@@ -210,4 +254,74 @@ fn fixed() {
     assert!(tuner.is_settled());
     assert_eq!(tuner.batch(), 8);
     assert!(tuner.timed().is_empty());
+}
+
+#[test]
+fn more_threads_on_a_large_gpu() {
+    for clock in [steady, jump] {
+        let device = Device {
+            rate: rtx_batch,
+            scale: rtx_threads,
+            clock,
+            max_batch: 1024,
+        };
+        let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 1e15);
+        let (switches, settled) = run(&device, &mut tuner, 120.0);
+        let at = |threads, batch| Setup { threads, batch };
+        assert_eq!(
+            switches,
+            [
+                at(THREADS, 96),
+                at(THREADS, 128),
+                at(131072, 128),
+                at(262144, 128),
+                at(524288, 128),
+                at(1048576, 128),
+                at(1 << 21, 128),
+                at(1048576, 128),
+            ]
+        );
+        assert_eq!(tuner.setup(), at(1048576, 128));
+        let settled = settled.expect("settles");
+        assert!(settled < 80.0, "settled after {settled} s");
+    }
+}
+
+#[test]
+fn restarts_limit_the_threads() {
+    // Starting over with 524288 threads (about 0.5 s) would be more than 1% of the 35 s or so
+    // between keys found.
+    let device = Device {
+        rate: rtx_batch,
+        scale: rtx_threads,
+        clock: steady,
+        max_batch: 1024,
+    };
+    let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 8e11);
+    let (switches, _) = run(&device, &mut tuner, 80.0);
+    assert_eq!(
+        switches.last(),
+        Some(&Setup {
+            threads: 262144,
+            batch: 128
+        })
+    );
+    assert!(tuner.is_settled());
+    assert_eq!(tuner.threads(), 262144);
+}
+
+#[test]
+fn small_gpus_keep_the_threads() {
+    // Like an Intel UHD 770: one round with twice the threads would be over the target.
+    let device = Device {
+        rate: |batch| if batch == 64 { 240e6 } else { 236e6 },
+        scale: |threads| if threads == THREADS { 1.0 } else { 0.97 },
+        clock: jump,
+        max_batch: 1024,
+    };
+    let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 1e15);
+    let (switches, _) = run(&device, &mut tuner, 20.0);
+    assert_eq!(batches(&switches), [96, DEFAULT_BATCH]);
+    assert!(tuner.is_settled());
+    assert_eq!(tuner.threads(), THREADS);
 }
