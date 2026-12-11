@@ -1444,10 +1444,12 @@ fn inv_limbs(a: U256) -> Fe {
 }
 
 // The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the
-// constant-time form of libsecp256k1's modinv32: 43 batches of 14 divsteps (602 >= 590,
-// enough for any input below 2^256). A batch works out its divsteps on the low limbs of
-// f and g alone, as a 2x2 matrix (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^14,
-// then applies it to f, g and to d, e (which keep d * a = f and e * a = g mod p), each
+// form of libsecp256k1's modinv32: 43 batches of 14 divsteps (602 >= 590, enough
+// for any input below 2^256), but it stops after 38 if g is 0 by then, as it
+// almost always is (see EARLY_BATCHES in tests/fieldgen/inv.rs).
+// A batch works out its divsteps on the low limbs of f and g alone, as a 2x2 matrix
+// (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^14, then applies it to f, g
+// and to d, e (which keep d * a = f and e * a = g mod p), each
 // divided by 2^14: one limb shifted out. For d and e, a multiple of p is added first
 // to make that division exact.
 // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:
@@ -1502,6 +1504,11 @@ fn fe_inv(a: Fe) -> Fe {
     q = (qr << 16u) >> 16u;
     r = (qr - q) >> 16u;
     for (var batch = 0u; batch < 43u; batch++) {
+        // After 38 batches g is 0 but for about one input in 30000, and the
+        // last batches would only add multiples of p to d.
+        if batch == 38u && (g[0] | g[1] | g[2] | g[3] | g[4] | g[5] | g[6] | g[7] | g[8] | g[9]) == 0u {
+            break;
+        }
         // f, g = (u f + v g, q f + r g) / 2^14, exact by the divsteps. First the low
         // limbs, which the next batch's divsteps start from.
         let f0 = i32(f[0] & 0xffffu);

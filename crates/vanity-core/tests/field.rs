@@ -610,6 +610,18 @@ fn field_edges() -> Vec<U256> {
         pow2(247) - 1u8,
         pow2(247),
         pow2(256) - pow2(247),
+        // Two of the few inputs whose inverse needs more than the 532 divsteps after which
+        // fe_inv stops if it can (533 and 534; see EARLY_BATCHES in tests/fieldgen/inv.rs).
+        BigUint::parse_bytes(
+            b"10235d2803d75e0cd8a1ca65aaa6f3b0abb089bdb2975257d8d33d48940a0933",
+            16,
+        )
+        .unwrap(),
+        BigUint::parse_bytes(
+            b"e0b9fea5b638a23efb375c855ecf9cfa61e290a6ee8c7d43704abe2125145579",
+            16,
+        )
+        .unwrap(),
     ];
     let mut edges: Vec<U256> = values.iter().map(limbs).collect();
     edges.extend([[0xaaaa_aaaa; 8], [0x5555_5555; 8], [0xffff_0000; 8]]);
