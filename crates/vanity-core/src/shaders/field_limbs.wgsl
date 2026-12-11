@@ -25,8 +25,10 @@
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
 // multiplied by 15632 and added 20 limbs lower, and shifted left by 10 and added 18 limbs
-// lower, twice. The carries run in a few independent stretches whose carry-outs are added
-// afterwards, so no chain of dependent instructions runs across all the limbs. fe_mul gets the
+// lower, twice. The first carry runs in two independent stretches whose carry-outs are added
+// afterwards, so no chain of dependent instructions runs across all the limbs. The second
+// carries the upper limbs first, folds what passed 2^260 into the lower limbs, and then carries
+// those, so nothing is left above 2^260 for a third fold. fe_mul gets the
 // columns with one level of Karatsuba (300 partial products instead of 400), and fe_sqr uses
 // a_i * a_j = a_j * a_i to need only 210. fe_add and fe_sub add or subtract whole words, two
 // limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
@@ -298,15 +300,45 @@ fn fe_mul(a: Fe, b: Fe) -> Fe {
     let u19 = l19 + h19 * 15632u + (h17 << 10u);
     let u20 = h18 << 10u;
     let u21 = h19 << 10u;
-    // Carry again: v0..v21, and v22 above them.
-    let v0 = u0 & 8191u;
-    let vt1 = (u0 >> 13u) + u1;
+    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
+    // vh9 and up are 2^260 and up.
+    let vh0 = u11 & 8191u;
+    let vht1 = (u11 >> 13u) + u12;
+    let vh1 = vht1 & 8191u;
+    let vht2 = (vht1 >> 13u) + u13;
+    let vh2 = vht2 & 8191u;
+    let vht3 = (vht2 >> 13u) + u14;
+    let vh3 = vht3 & 8191u;
+    let vht4 = (vht3 >> 13u) + u15;
+    let vh4 = vht4 & 8191u;
+    let vht5 = (vht4 >> 13u) + u16;
+    let vh5 = vht5 & 8191u;
+    let vht6 = (vht5 >> 13u) + u17;
+    let vh6 = vht6 & 8191u;
+    let vht7 = (vht6 >> 13u) + u18;
+    let vh7 = vht7 & 8191u;
+    let vht8 = (vht7 >> 13u) + u19;
+    let vh8 = vht8 & 8191u;
+    let vht9 = (vht8 >> 13u) + u20;
+    let vh9 = vht9 & 8191u;
+    let vht10 = (vht9 >> 13u) + u21;
+    let vh10 = vht10 & 8191u;
+    let vh11 = vht10 >> 13u;
+    // Fold what is above 2^260 into u0..u4.
+    let uf0 = u0 + vh9 * 15632u;
+    let uf1 = u1 + vh10 * 15632u;
+    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
+    let uf3 = u3 + (vh10 << 10u);
+    let uf4 = u4 + (vh11 << 10u);
+    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
+    let v0 = uf0 & 8191u;
+    let vt1 = (uf0 >> 13u) + uf1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + u2;
+    let vt2 = (vt1 >> 13u) + uf2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + u3;
+    let vt3 = (vt2 >> 13u) + uf3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + u4;
+    let vt4 = (vt3 >> 13u) + uf4;
     let v4 = vt4 & 8191u;
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
@@ -320,50 +352,11 @@ fn fe_mul(a: Fe, b: Fe) -> Fe {
     let v9 = vt9 & 8191u;
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
-    let v11 = u11 & 8191u;
-    let vt12 = (u11 >> 13u) + u12;
-    let v12 = vt12 & 8191u;
-    let vt13 = (vt12 >> 13u) + u13;
-    let v13 = vt13 & 8191u;
-    let vt14 = (vt13 >> 13u) + u14;
-    let v14 = vt14 & 8191u;
-    let vt15 = (vt14 >> 13u) + u15;
-    let v15 = vt15 & 8191u;
-    let vt16 = (vt15 >> 13u) + u16;
-    let v16 = vt16 & 8191u;
-    let vt17 = (vt16 >> 13u) + u17;
-    let v17 = vt17 & 8191u;
-    let vt18 = (vt17 >> 13u) + u18;
-    let v18 = vt18 & 8191u;
-    let vt19 = (vt18 >> 13u) + u19;
-    let v19 = vt19 & 8191u;
-    let vt20 = (vt19 >> 13u) + u20;
-    let v20 = vt20 & 8191u;
-    let vt21 = (vt20 >> 13u) + u21;
-    let v21 = vt21 & 8191u;
-    let vc11 = vt10 >> 13u;
-    let v11x = v11 + (vc11 & 8191u);
-    let v12x = v12 + (vc11 >> 13u);
-    let v22 = vt21 >> 13u;
-    // Fold again what is above 2^260: v20 + v21 * 2^13 + v22 * 2^26.
-    // Carry from limb 0 up, until what is left is small enough for the next limb.
-    let w0 = v0 + v20 * 15632u;
-    let r0 = w0 & 8191u;
-    let w1 = (v1 + v21 * 15632u) + (w0 >> 13u);
-    let r1 = w1 & 8191u;
-    let w2 = ((v2 + (v20 << 10u)) + v22 * 15632u) + (w1 >> 13u);
-    let r2 = w2 & 8191u;
-    let w3 = (v3 + (v21 << 10u)) + (w2 >> 13u);
-    let r3 = w3 & 8191u;
-    let w4 = (v4 + (v22 << 10u)) + (w3 >> 13u);
-    let r4 = w4 & 8191u;
-    let w5 = v5 + (w4 >> 13u);
-    let r5 = w5 & 8191u;
-    let r6 = v6 + (w5 >> 13u);
-    let r11t = v11x;
-    let r12 = v12x + (r11t >> 13u);
+    let v11 = vt10 >> 13u;
+    let r11t = vh0 + (v11 & 8191u);
+    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
     let r11 = r11t & 8191u;
-    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
 }
 
 // (a * a) mod p.
@@ -496,15 +489,45 @@ fn fe_sqr(a: Fe) -> Fe {
     let u19 = l19 + h19 * 15632u + (h17 << 10u);
     let u20 = h18 << 10u;
     let u21 = h19 << 10u;
-    // Carry again: v0..v21, and v22 above them.
-    let v0 = u0 & 8191u;
-    let vt1 = (u0 >> 13u) + u1;
+    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
+    // vh9 and up are 2^260 and up.
+    let vh0 = u11 & 8191u;
+    let vht1 = (u11 >> 13u) + u12;
+    let vh1 = vht1 & 8191u;
+    let vht2 = (vht1 >> 13u) + u13;
+    let vh2 = vht2 & 8191u;
+    let vht3 = (vht2 >> 13u) + u14;
+    let vh3 = vht3 & 8191u;
+    let vht4 = (vht3 >> 13u) + u15;
+    let vh4 = vht4 & 8191u;
+    let vht5 = (vht4 >> 13u) + u16;
+    let vh5 = vht5 & 8191u;
+    let vht6 = (vht5 >> 13u) + u17;
+    let vh6 = vht6 & 8191u;
+    let vht7 = (vht6 >> 13u) + u18;
+    let vh7 = vht7 & 8191u;
+    let vht8 = (vht7 >> 13u) + u19;
+    let vh8 = vht8 & 8191u;
+    let vht9 = (vht8 >> 13u) + u20;
+    let vh9 = vht9 & 8191u;
+    let vht10 = (vht9 >> 13u) + u21;
+    let vh10 = vht10 & 8191u;
+    let vh11 = vht10 >> 13u;
+    // Fold what is above 2^260 into u0..u4.
+    let uf0 = u0 + vh9 * 15632u;
+    let uf1 = u1 + vh10 * 15632u;
+    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
+    let uf3 = u3 + (vh10 << 10u);
+    let uf4 = u4 + (vh11 << 10u);
+    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
+    let v0 = uf0 & 8191u;
+    let vt1 = (uf0 >> 13u) + uf1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + u2;
+    let vt2 = (vt1 >> 13u) + uf2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + u3;
+    let vt3 = (vt2 >> 13u) + uf3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + u4;
+    let vt4 = (vt3 >> 13u) + uf4;
     let v4 = vt4 & 8191u;
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
@@ -518,50 +541,11 @@ fn fe_sqr(a: Fe) -> Fe {
     let v9 = vt9 & 8191u;
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
-    let v11 = u11 & 8191u;
-    let vt12 = (u11 >> 13u) + u12;
-    let v12 = vt12 & 8191u;
-    let vt13 = (vt12 >> 13u) + u13;
-    let v13 = vt13 & 8191u;
-    let vt14 = (vt13 >> 13u) + u14;
-    let v14 = vt14 & 8191u;
-    let vt15 = (vt14 >> 13u) + u15;
-    let v15 = vt15 & 8191u;
-    let vt16 = (vt15 >> 13u) + u16;
-    let v16 = vt16 & 8191u;
-    let vt17 = (vt16 >> 13u) + u17;
-    let v17 = vt17 & 8191u;
-    let vt18 = (vt17 >> 13u) + u18;
-    let v18 = vt18 & 8191u;
-    let vt19 = (vt18 >> 13u) + u19;
-    let v19 = vt19 & 8191u;
-    let vt20 = (vt19 >> 13u) + u20;
-    let v20 = vt20 & 8191u;
-    let vt21 = (vt20 >> 13u) + u21;
-    let v21 = vt21 & 8191u;
-    let vc11 = vt10 >> 13u;
-    let v11x = v11 + (vc11 & 8191u);
-    let v12x = v12 + (vc11 >> 13u);
-    let v22 = vt21 >> 13u;
-    // Fold again what is above 2^260: v20 + v21 * 2^13 + v22 * 2^26.
-    // Carry from limb 0 up, until what is left is small enough for the next limb.
-    let w0 = v0 + v20 * 15632u;
-    let r0 = w0 & 8191u;
-    let w1 = (v1 + v21 * 15632u) + (w0 >> 13u);
-    let r1 = w1 & 8191u;
-    let w2 = ((v2 + (v20 << 10u)) + v22 * 15632u) + (w1 >> 13u);
-    let r2 = w2 & 8191u;
-    let w3 = (v3 + (v21 << 10u)) + (w2 >> 13u);
-    let r3 = w3 & 8191u;
-    let w4 = (v4 + (v22 << 10u)) + (w3 >> 13u);
-    let r4 = w4 & 8191u;
-    let w5 = v5 + (w4 >> 13u);
-    let r5 = w5 & 8191u;
-    let r6 = v6 + (w5 >> 13u);
-    let r11t = v11x;
-    let r12 = v12x + (r11t >> 13u);
+    let v11 = vt10 >> 13u;
+    let r11t = vh0 + (v11 & 8191u);
+    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
     let r11 = r11t & 8191u;
-    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
 }
 
 // (a + b) mod p.
@@ -898,15 +882,45 @@ fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
     let u19 = l19 + h19 * 15632u + (h17 << 10u);
     let u20 = h18 << 10u;
     let u21 = h19 << 10u;
-    // Carry again: v0..v21, and v22 above them.
-    let v0 = u0 & 8191u;
-    let vt1 = (u0 >> 13u) + u1;
+    // Carry limbs 11..21 first: vh0..vh10, and vh11 above them.
+    // vh9 and up are 2^260 and up.
+    let vh0 = u11 & 8191u;
+    let vht1 = (u11 >> 13u) + u12;
+    let vh1 = vht1 & 8191u;
+    let vht2 = (vht1 >> 13u) + u13;
+    let vh2 = vht2 & 8191u;
+    let vht3 = (vht2 >> 13u) + u14;
+    let vh3 = vht3 & 8191u;
+    let vht4 = (vht3 >> 13u) + u15;
+    let vh4 = vht4 & 8191u;
+    let vht5 = (vht4 >> 13u) + u16;
+    let vh5 = vht5 & 8191u;
+    let vht6 = (vht5 >> 13u) + u17;
+    let vh6 = vht6 & 8191u;
+    let vht7 = (vht6 >> 13u) + u18;
+    let vh7 = vht7 & 8191u;
+    let vht8 = (vht7 >> 13u) + u19;
+    let vh8 = vht8 & 8191u;
+    let vht9 = (vht8 >> 13u) + u20;
+    let vh9 = vht9 & 8191u;
+    let vht10 = (vht9 >> 13u) + u21;
+    let vh10 = vht10 & 8191u;
+    let vh11 = vht10 >> 13u;
+    // Fold what is above 2^260 into u0..u4.
+    let uf0 = u0 + vh9 * 15632u;
+    let uf1 = u1 + vh10 * 15632u;
+    let uf2 = (u2 + (vh9 << 10u)) + vh11 * 15632u;
+    let uf3 = u3 + (vh10 << 10u);
+    let uf4 = u4 + (vh11 << 10u);
+    // Then limbs 0..10: v0..v10, and v11 to add to limbs 11 and 12.
+    let v0 = uf0 & 8191u;
+    let vt1 = (uf0 >> 13u) + uf1;
     let v1 = vt1 & 8191u;
-    let vt2 = (vt1 >> 13u) + u2;
+    let vt2 = (vt1 >> 13u) + uf2;
     let v2 = vt2 & 8191u;
-    let vt3 = (vt2 >> 13u) + u3;
+    let vt3 = (vt2 >> 13u) + uf3;
     let v3 = vt3 & 8191u;
-    let vt4 = (vt3 >> 13u) + u4;
+    let vt4 = (vt3 >> 13u) + uf4;
     let v4 = vt4 & 8191u;
     let vt5 = (vt4 >> 13u) + u5;
     let v5 = vt5 & 8191u;
@@ -920,50 +934,11 @@ fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
     let v9 = vt9 & 8191u;
     let vt10 = (vt9 >> 13u) + u10;
     let v10 = vt10 & 8191u;
-    let v11 = u11 & 8191u;
-    let vt12 = (u11 >> 13u) + u12;
-    let v12 = vt12 & 8191u;
-    let vt13 = (vt12 >> 13u) + u13;
-    let v13 = vt13 & 8191u;
-    let vt14 = (vt13 >> 13u) + u14;
-    let v14 = vt14 & 8191u;
-    let vt15 = (vt14 >> 13u) + u15;
-    let v15 = vt15 & 8191u;
-    let vt16 = (vt15 >> 13u) + u16;
-    let v16 = vt16 & 8191u;
-    let vt17 = (vt16 >> 13u) + u17;
-    let v17 = vt17 & 8191u;
-    let vt18 = (vt17 >> 13u) + u18;
-    let v18 = vt18 & 8191u;
-    let vt19 = (vt18 >> 13u) + u19;
-    let v19 = vt19 & 8191u;
-    let vt20 = (vt19 >> 13u) + u20;
-    let v20 = vt20 & 8191u;
-    let vt21 = (vt20 >> 13u) + u21;
-    let v21 = vt21 & 8191u;
-    let vc11 = vt10 >> 13u;
-    let v11x = v11 + (vc11 & 8191u);
-    let v12x = v12 + (vc11 >> 13u);
-    let v22 = vt21 >> 13u;
-    // Fold again what is above 2^260: v20 + v21 * 2^13 + v22 * 2^26.
-    // Carry from limb 0 up, until what is left is small enough for the next limb.
-    let w0 = v0 + v20 * 15632u;
-    let r0 = w0 & 8191u;
-    let w1 = (v1 + v21 * 15632u) + (w0 >> 13u);
-    let r1 = w1 & 8191u;
-    let w2 = ((v2 + (v20 << 10u)) + v22 * 15632u) + (w1 >> 13u);
-    let r2 = w2 & 8191u;
-    let w3 = (v3 + (v21 << 10u)) + (w2 >> 13u);
-    let r3 = w3 & 8191u;
-    let w4 = (v4 + (v22 << 10u)) + (w3 >> 13u);
-    let r4 = w4 & 8191u;
-    let w5 = v5 + (w4 >> 13u);
-    let r5 = w5 & 8191u;
-    let r6 = v6 + (w5 >> 13u);
-    let r11t = v11x;
-    let r12 = v12x + (r11t >> 13u);
+    let v11 = vt10 >> 13u;
+    let r11t = vh0 + (v11 & 8191u);
+    let r12 = (vh1 + (v11 >> 13u)) + (r11t >> 13u);
     let r11 = r11t & 8191u;
-    return Fe(r0 | (r1 << 16u), r2 | (r3 << 16u), r4 | (r5 << 16u), r6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (v13 << 16u), v14 | (v15 << 16u), v16 | (v17 << 16u), v18 | (v19 << 16u));
+    return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh2 << 16u), vh3 | (vh4 << 16u), vh5 | (vh6 << 16u), vh7 | (vh8 << 16u));
 }
 
 // (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.
