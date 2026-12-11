@@ -1110,11 +1110,11 @@ fn eth_source() -> String {
         );
     }
     // theta, then rho and pi into b.
-    for i in 0..25 {
+    for (i, &r) in R.iter().enumerate() {
         let (x, y) = (i % 5, i / 5);
         let j = y + 5 * ((2 * x + 3 * y) % 5);
         let _ = writeln!(w, "        let t{i} = a{i} ^ d{x};");
-        let _ = writeln!(w, "        let b{j} = {};", rotl(&format!("t{i}"), R[i]));
+        let _ = writeln!(w, "        let b{j} = {};", rotl(&format!("t{i}"), r));
     }
     // chi.
     for i in 0..25 {
