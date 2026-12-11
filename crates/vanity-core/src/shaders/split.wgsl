@@ -1,16 +1,18 @@
 // EXPERIMENT: the search kernel split into two pipelines, `generate` (public keys) and
 // `check_pass` (matching), to measure what such a split costs (see search.rs, `Pipeline`).
 // Goes after search.wgsl and its check, with lines `const SPLIT_MODE: u32 = ...;` and
-// `const SPLIT_WORDS: u32 = ...;` in front, and the generated `store_point`, `load_x` and
-// `load_y` (search.rs writes them out word by word).
+// `const SPLIT_WORDS: u32 = ...;` in front, and the generated `store_point`, `load_x`,
+// `load_y` and (modes 3 and 4) `eth_check` (search.rs writes them out word by word).
 //
 // SPLIT_MODE 0: generate stores x of every point (10 words), check_pass matches it.
 // SPLIT_MODE 1: generate also works out y of every point and stores x and y (20 words), and
 //               check_pass loads both: what an address made from the whole public key
 //               (Ethereum, Bitcoin) would have to move between the passes.
 // SPLIT_MODE 2: no split: generate works out y like mode 1, but checks x right away, as
-//               search does, and only folds y into a value that is never reported (the cost
-//               of y alone).
+//               search does, and only folds y into `sink` (the cost of y alone).
+// SPLIT_MODE 3: no split, Ethereum-like: generate works out y and hashes the three public keys
+//               (x, y), (BETA x, y), (BETA^2 x, y) with keccak-256 right away.
+// SPLIT_MODE 4: mode 3 split: generate stores x and y like mode 1, check_pass hashes them.
 //
 // The buffer `xs` holds, for step s of this chunk and word w, the words of all lanes side by
 // side: xs[(s * SPLIT_WORDS + w) * lanes + lane], so that a warp's stores and loads are
@@ -20,19 +22,21 @@
 // The step of the chunk's first round within this dispatch.
 @group(0) @binding(6) var<uniform> step_base: vec4<u32>;
 
-// Makes y look used without reporting anything in practice.
-fn consume_y(y: Fe, lane: u32, step: u32) {
-    let f = y[0] ^ y[1] ^ y[2] ^ y[3] ^ y[4] ^ y[5] ^ y[6] ^ y[7] ^ y[8] ^ y[9];
-    if f == 0x5a5a5a5au && lane == 0xffffffffu && has_lane {
-        record_hit(lane, step, 3u, f);
-    }
+// Work that is not matched (y, the hashes) is folded into this value, which is stored at the
+// end, so that no compiler can drop or sink the work behind it.
+var<private> sink: u32;
+
+fn consume_y(y: Fe) {
+    sink ^= y[0] ^ y[1] ^ y[2] ^ y[3] ^ y[4] ^ y[5] ^ y[6] ^ y[7] ^ y[8] ^ y[9];
 }
 
 fn emit(x: Fe, y: Fe, lane: u32, step: u32, local_index: u32, now: bool) {
     if SPLIT_MODE == 2u {
         check(x, lane, step);
-        consume_y(y, lane, step);
+        consume_y(y);
         flush_checks(local_index, now);
+    } else if SPLIT_MODE == 3u {
+        eth_check(x, y);
     } else if has_lane {
         store_point(x, y, step, arrayLength(&points), lane);
     }
@@ -133,6 +137,9 @@ fn generate(
     }
     if has_lane {
         points[lane] = canonical_point(p);
+        if SPLIT_MODE == 2u || SPLIT_MODE == 3u {
+            xs[lane] = sink;
+        }
     }
 }
 
@@ -154,10 +161,18 @@ fn check_pass(
     let base = step_base.x;
     for (var s = 0u; s < steps; s++) {
         let x = load_x(s, lanes, lane);
-        check(x, lane, base + s);
+        if SPLIT_MODE == 4u {
+            eth_check(x, load_y(s, lanes, lane));
+        } else {
+            check(x, lane, base + s);
+        }
         if SPLIT_MODE == 1u {
-            consume_y(load_y(s, lanes, lane), lane, base + s);
+            consume_y(load_y(s, lanes, lane));
         }
         flush_checks(local_index, s % KEYS == KEYS - 1u);
+    }
+    // After the thread's last load, so it only overwrites a word that it has read.
+    if has_lane && SPLIT_MODE != 0u {
+        xs[lane] = sink;
     }
 }

@@ -155,6 +155,8 @@ pub enum Pipeline {
     Split,
     SplitY,
     FusedY,
+    FusedEth,
+    SplitEth,
 }
 
 impl Pipeline {
@@ -163,6 +165,8 @@ impl Pipeline {
             Ok("split") => Self::Split,
             Ok("split-y") => Self::SplitY,
             Ok("fused-y") => Self::FusedY,
+            Ok("fused-eth") => Self::FusedEth,
+            Ok("split-eth") => Self::SplitEth,
             Ok("fused") | Err(_) => Self::Fused,
             Ok(other) => panic!("unknown VANITY_PIPELINE {other:?}"),
         }
@@ -174,6 +178,8 @@ impl Pipeline {
             Self::Split => Some(0),
             Self::SplitY => Some(1),
             Self::FusedY => Some(2),
+            Self::FusedEth => Some(3),
+            Self::SplitEth => Some(4),
         }
     }
 
@@ -181,9 +187,13 @@ impl Pipeline {
     fn words(self) -> u32 {
         match self {
             Self::Split => 10,
-            Self::SplitY => 20,
+            Self::SplitY | Self::SplitEth => 20,
             _ => 1,
         }
+    }
+
+    fn is_split(self) -> bool {
+        matches!(self, Self::Split | Self::SplitY | Self::SplitEth)
     }
 }
 
@@ -350,8 +360,8 @@ impl Search {
         ];
         let mut buffers = vec![&points, &params, &checksum_table, &hits, &table];
         let split_buffers = layout_kind.mode().map(|_| {
-            let xs_size = if matches!(layout_kind, Pipeline::FusedY) {
-                4
+            let xs_size = if !layout_kind.is_split() {
+                4 * u64::from(threads)
             } else {
                 4 * u64::from(threads)
                     * u64::from(chunk_rounds)
@@ -410,7 +420,7 @@ impl Search {
         )
         .await?;
         let split = match (layout_kind, split_buffers) {
-            (Pipeline::Split | Pipeline::SplitY, Some((xs, step_base))) => Some(Split {
+            (kind, Some((xs, step_base))) if kind.is_split() => Some(Split {
                 check: create_pipeline(
                     device,
                     &bind_group_layout,
@@ -988,6 +998,154 @@ fn split_source(mode: u32, words: u32) -> String {
             .collect();
         let _ = writeln!(w, "    return Fe({});\n}}", loads.join(", "));
     }
+    if mode >= 3 {
+        out.push_str(&eth_source());
+    } else {
+        out.push_str("fn eth_check(x: Fe, y: Fe) {}\n");
+    }
     out.push_str(shader::SPLIT);
     out
+}
+
+/// EXPERIMENT: keccak-256 of the 64-byte public key (x, y) and `eth_check`, which hashes the
+/// three public keys of a point, for an Ethereum-like workload. The state is 25 lanes of 64
+/// bits as vec2 (low, high word); one round is written out, the 24 rounds are a loop.
+fn eth_source() -> String {
+    use core::fmt::Write as _;
+    const RC: [u64; 24] = [
+        0x0000000000000001,
+        0x0000000000008082,
+        0x800000000000808A,
+        0x8000000080008000,
+        0x000000000000808B,
+        0x0000000080000001,
+        0x8000000080008081,
+        0x8000000000008009,
+        0x000000000000008A,
+        0x0000000000000088,
+        0x0000000080008009,
+        0x000000008000000A,
+        0x000000008000808B,
+        0x800000000000008B,
+        0x8000000000008089,
+        0x8000000000008003,
+        0x8000000000008002,
+        0x8000000000000080,
+        0x000000000000800A,
+        0x800000008000000A,
+        0x8000000080008081,
+        0x8000000000008080,
+        0x0000000080000001,
+        0x8000000080008008,
+    ];
+    // Rotation of lane x + 5y.
+    const R: [u32; 25] = [
+        0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56,
+        14,
+    ];
+    let rotl = |v: &str, n: u32| -> String {
+        match n {
+            0 => v.to_string(),
+            32 => format!("{v}.yx"),
+            1..=31 => format!(
+                "vec2(({v}.x << {n}u) | ({v}.y >> {m}u), ({v}.y << {n}u) | ({v}.x >> {m}u))",
+                m = 32 - n
+            ),
+            _ => {
+                let n = n - 32;
+                let m = 32 - n;
+                format!(
+                    "vec2(({v}.y << {n}u) | ({v}.x >> {m}u), ({v}.x << {n}u) | ({v}.y >> {m}u))"
+                )
+            }
+        }
+    };
+    let mut w = String::new();
+    let rc: Vec<String> = RC
+        .iter()
+        .map(|c| format!("vec2({:#x}u, {:#x}u)", c & 0xffff_ffff, c >> 32))
+        .collect();
+    let _ = writeln!(
+        w,
+        "const KECCAK_RC = array<vec2<u32>, 24>({});",
+        rc.join(", ")
+    );
+    let _ = writeln!(
+        w,
+        "fn bswap(v: u32) -> u32 {{\n    return (v << 24u) | ((v & 0xff00u) << 8u) | ((v >> 8u) & 0xff00u) | (v >> 24u);\n}}"
+    );
+    // The address is the last 20 bytes of the hash, bytes 12..31: lanes 1 (high word), 2, 3.
+    let _ = writeln!(w, "fn keccak_pub(x: U256, y: U256) -> u32 {{");
+    for i in 0..25 {
+        let init = match i {
+            0..=3 => format!("vec2(bswap(x[{}]), bswap(x[{}]))", 7 - 2 * i, 6 - 2 * i),
+            4..=7 => format!(
+                "vec2(bswap(y[{}]), bswap(y[{}]))",
+                7 - 2 * (i - 4),
+                6 - 2 * (i - 4)
+            ),
+            8 => "vec2(1u, 0u)".to_string(),
+            16 => "vec2(0u, 0x80000000u)".to_string(),
+            _ => "vec2(0u, 0u)".to_string(),
+        };
+        let _ = writeln!(w, "    var a{i} = {init};");
+    }
+    let _ = writeln!(w, "    for (var round = 0u; round < 24u; round++) {{");
+    for x in 0..5 {
+        let _ = writeln!(
+            w,
+            "        let c{x} = a{x} ^ a{} ^ a{} ^ a{} ^ a{};",
+            x + 5,
+            x + 10,
+            x + 15,
+            x + 20
+        );
+    }
+    for x in 0..5 {
+        let _ = writeln!(
+            w,
+            "        let d{x} = c{} ^ {};",
+            (x + 4) % 5,
+            rotl(&format!("c{}", (x + 1) % 5), 1)
+        );
+    }
+    // theta, then rho and pi into b.
+    for i in 0..25 {
+        let (x, y) = (i % 5, i / 5);
+        let j = y + 5 * ((2 * x + 3 * y) % 5);
+        let _ = writeln!(w, "        let t{i} = a{i} ^ d{x};");
+        let _ = writeln!(w, "        let b{j} = {};", rotl(&format!("t{i}"), R[i]));
+    }
+    // chi.
+    for i in 0..25 {
+        let (x, y) = (i % 5, i / 5);
+        let _ = writeln!(
+            w,
+            "        a{i} = b{i} ^ (~b{} & b{});",
+            (x + 1) % 5 + 5 * y,
+            (x + 2) % 5 + 5 * y
+        );
+    }
+    let _ = writeln!(w, "        a0 ^= KECCAK_RC[round];");
+    let _ = writeln!(w, "    }}");
+    let _ = writeln!(w, "    return a1.y ^ a2.x ^ a2.y ^ a3.x ^ a3.y;\n}}");
+    let _ = writeln!(
+        w,
+        "fn eth_check(x: Fe, y: Fe) {{
+    let ux = fe_to_u256(x);
+    let uy = fe_to_u256(y);
+    let ub = fe_beta_to_u256(x);
+    let ub2 = u256_neg_sum(ux, ub);
+    for (var power = 0u; power < 3u; power++) {{
+        var u = ux;
+        if power == 1u {{
+            u = ub;
+        }} else if power == 2u {{
+            u = ub2;
+        }}
+        sink ^= keccak_pub(u, uy);
+    }}
+}}"
+    );
+    w
 }
