@@ -67,8 +67,11 @@ pub const MAX_THREADS: u32 = 1 << 21;
 /// depends on the device, and [`tune`](crate::tune) looks for it during long searches.
 pub const DEFAULT_BATCH: u32 = 64;
 
-/// The largest batch [`Search::with_batch`] accepts.
-pub const MAX_BATCH: u32 = 1024;
+/// The largest batch [`Search::with_batch`] accepts. The table of j·G (`shaders/search.wgsl`)
+/// lives in a uniform buffer of batch points of 80 bytes, and every device can bind 64 KiB as
+/// one (WebGPU's minimum for `maxUniformBufferBindingSize`), which allows up to 819.
+pub const MAX_BATCH: u32 = 512;
+const _: () = assert!(MAX_BATCH * 80 <= 65536);
 
 /// The most hits one [`Search::advance`] can report: matches, or for prefixes, points that
 /// may match, each for up to three keys (see the [module docs](self)). More than that are
@@ -254,7 +257,7 @@ impl Search {
                     .collect::<Vec<u32>>()
                     .as_slice(),
             ),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::UNIFORM,
         });
         // The count, then HIT_CAPACITY hits.
         let hits_size = 4 * (1 + HIT_WORDS as u64 * u64::from(HIT_CAPACITY));
@@ -291,7 +294,7 @@ impl Search {
                 layout_entry(1, wgpu::BufferBindingType::Uniform),
                 layout_entry(2, storage(true)),
                 layout_entry(3, storage(false)),
-                layout_entry(4, storage(true)),
+                layout_entry(4, wgpu::BufferBindingType::Uniform),
             ],
         });
         let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &checksum_table, &hits, &table]

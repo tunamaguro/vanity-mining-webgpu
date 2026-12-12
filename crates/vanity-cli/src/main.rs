@@ -46,7 +46,7 @@ Options:
       --threads <N>      GPU threads, each walking its own run of keys. Without this option
                          the search starts at 65536, and if it is expected to take more than
                          five minutes, it also tries more threads and keeps the fastest
-      --batch <N>        Batch size of the GPU search, 1 to 1024. A larger batch takes fewer
+      --batch <N>        Batch size of the GPU search, 1 to 512. A larger batch takes fewer
                          operations per key but more GPU memory per thread. Without this
                          option the search uses 64, and if it is expected to take more than
                          five minutes, it tries larger batches and keeps the fastest
