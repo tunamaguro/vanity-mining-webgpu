@@ -833,8 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn low_bits_for_long_suffixes() {
+    fn p_inv_inverts_the_low_word_of_p() {
         assert_eq!(0xffff_fc2fu32.wrapping_mul(P_INV), 1);
+    }
+
+    #[test]
+    fn low_bits_for_long_suffixes() {
         let bits = |groups: &[&str]| {
             let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
             suffix_frac_bits(&Patterns::new(groups).unwrap())
@@ -851,7 +855,10 @@ mod tests {
         assert_eq!(bits(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]), None);
         assert_eq!(bits(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]), Some(11));
         assert_eq!(bits(&["contains:zzszzzzzz"]), None);
-        // Every fe_suffix_fracs_<r> is there.
+    }
+
+    #[test]
+    fn field_has_fe_suffix_fracs_for_every_suffix_frac_bits() {
         for r in SUFFIX_FRAC_BITS {
             assert!(crate::shader::FIELD.contains(&format!("fn fe_suffix_fracs_{r}(")));
         }
