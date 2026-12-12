@@ -1,0 +1,132 @@
+series,gpu_backend,pattern,batch,variant,attempt,used,threads,rounds,counter,value
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,TOP to EOP Duration (ns),59113568
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,smsp__thread_inst_executed.sum,777539885819
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,smsp__inst_executed.sum,24679538199
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,sm__inst_executed_pipe_fmaheavy.sum,14097822596
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,sm__inst_executed_pipe_alu.sum,9249214760
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,SM FMA Heavy Pipe Activity(%),78
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,SM ALU Pipe Activity(%),51
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,3347660
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,smsp__average_warp_latency_issue_stalled_wait.ratio,2269476
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,431285
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,Compute Register Allocation(%),74
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,24270782976
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,a9,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,20019127680
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,TOP to EOP Duration (ns),59418432
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,smsp__thread_inst_executed.sum,780201466518
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,smsp__inst_executed.sum,24762775403
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,sm__inst_executed_pipe_fmaheavy.sum,14098459797
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,sm__inst_executed_pipe_alu.sum,9331808168
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,SM FMA Heavy Pipe Activity(%),74
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,SM ALU Pipe Activity(%),49
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,3789789
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_wait.ratio,2278431
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,449534
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,Compute Register Allocation(%),73
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,23752826112
+qcheck,RTX 4080 DX12,suffix:zszzzzzz,64,base,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,20152920448
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,TOP to EOP Duration (ns),554565781
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,GPU Core Clocks,239744192
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,AVG GPU Core Frequency,1099
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,EU Active,64
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,EU Stall,0
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,EU Thread Occupancy,0
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,Shader Memory Accesses,69559866
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,L3 Shader Throughput,4451831424
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,CS Threads Dispatched,4096
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,1,0,65536,1,Shader Atomic Memory Accesses,0
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,TOP to EOP Duration (ns),220287396
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,GPU Core Clocks,241235420
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,AVG GPU Core Frequency,1099
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,EU Active,65
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,EU Stall,34
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,EU Thread Occupancy,98
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,Shader Memory Accesses,69559866
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,L3 Shader Throughput,4451831424
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,CS Threads Dispatched,4096
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,a4,2,1,65536,1,Shader Atomic Memory Accesses,0
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,TOP to EOP Duration (ns),218666875
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,GPU Core Clocks,240293184
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,AVG GPU Core Frequency,1099
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,EU Active,65
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,EU Stall,33
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,EU Thread Occupancy,98
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,Shader Memory Accesses,74147386
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,L3 Shader Throughput,4745432704
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,CS Threads Dispatched,4096
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,base,1,1,65536,1,Shader Atomic Memory Accesses,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,TOP to EOP Duration (ns),559407188
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,GPU Core Clocks,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,AVG GPU Core Frequency,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,EU Active,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,EU Stall,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,EU Thread Occupancy,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,Shader Memory Accesses,74147386
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,L3 Shader Throughput,4745432704
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,CS Threads Dispatched,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,1,0,65536,1,Shader Atomic Memory Accesses,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,TOP to EOP Duration (ns),213397135
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,GPU Core Clocks,234771517
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,AVG GPU Core Frequency,1099
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,EU Active,67
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,EU Stall,32
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,EU Thread Occupancy,99
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,Shader Memory Accesses,74147386
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,L3 Shader Throughput,4745432704
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,CS Threads Dispatched,4096
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h3,2,1,65536,1,Shader Atomic Memory Accesses,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,TOP to EOP Duration (ns),578098646
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,GPU Core Clocks,232758411
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,AVG GPU Core Frequency,1099
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,EU Active,67
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,EU Stall,31
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,EU Thread Occupancy,98
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,Shader Memory Accesses,74139194
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,L3 Shader Throughput,4744908416
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,CS Threads Dispatched,4096
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,Shader Barrier Messages,0
+short,UHD 770 DX12,suffix:zzzzzz,64,h5,1,1,65536,1,Shader Atomic Memory Accesses,0
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,TOP to EOP Duration (ns),53956928
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,smsp__thread_inst_executed.sum,757347804675
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,smsp__inst_executed.sum,23665085531
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,sm__inst_executed_pipe_fmaheavy.sum,13200670754
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,sm__inst_executed_pipe_alu.sum,9344119622
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,SM FMA Heavy Pipe Activity(%),74
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,SM ALU Pipe Activity(%),52
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,3586673
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,smsp__average_warp_latency_issue_stalled_wait.ratio,1979444
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,287317
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,Compute Register Allocation(%),74
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,8612546176
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,a4,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,9207645312
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,TOP to EOP Duration (ns),53422976
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,smsp__thread_inst_executed.sum,756849039618
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,smsp__inst_executed.sum,23663938651
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,sm__inst_executed_pipe_fmaheavy.sum,13215662114
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,sm__inst_executed_pipe_alu.sum,9422025542
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,SM FMA Heavy Pipe Activity(%),81
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,SM ALU Pipe Activity(%),58
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,3908296
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_wait.ratio,1912831
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,333852
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,Compute Register Allocation(%),86
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,6633421056
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,base,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,7366250240
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,TOP to EOP Duration (ns),54941312
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,smsp__thread_inst_executed.sum,756895465051
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,smsp__inst_executed.sum,23668280411
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,sm__inst_executed_pipe_fmaheavy.sum,13220823074
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,sm__inst_executed_pipe_alu.sum,9422025542
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,SM FMA Heavy Pipe Activity(%),79
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,SM ALU Pipe Activity(%),56
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,3181964
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,smsp__average_warp_latency_issue_stalled_wait.ratio,1907120
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,263652
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,Compute Register Allocation(%),83
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,6615116032
+wide,RTX 4080 DX12,prefix:zzzzzzzz,64,h5,1,1,262144,10,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,7322265600
