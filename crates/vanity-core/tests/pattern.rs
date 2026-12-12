@@ -87,31 +87,53 @@ fn conditions() {
     }
 }
 
-/// may_match rules out nearly every key for prefixes long enough to fill the top word, also
-/// when every group has one and on ranges as wide as fe_beta_top_words's (the matching cases
-/// themselves are checked by every scenario).
+/// may_match lets a key through only when one of the ranges test_may_match gives it holds the
+/// top word of a group's prefix, for prefixes long enough to fill the top word: also when
+/// every group has one, when a group also has a condition the top word cannot tell, and on a
+/// range as wide as fe_beta_top_words's. (That it lets every matching key through is checked
+/// by every scenario.)
 #[test]
 fn may_match_rules_out() {
     let cases = cases();
-    let c = |i: usize| cases[i].1.as_str();
-    for groups in [
-        vec![format!("prefix:{}", &c(0)[..7])],
-        vec![
-            format!("prefix:{}", &c(1)[..10]),
-            format!("prefix:{},suffix:qq", &c(2)[..7]),
-        ],
+    let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
+    let c = |i: usize| &cases[i].1[..];
+    for (prefixes, groups) in [
+        (vec![&c(0)[..7]], vec![format!("prefix:{}", &c(0)[..7])]),
+        (
+            vec![&c(1)[..10], &c(2)[..7]],
+            vec![
+                format!("prefix:{}", &c(1)[..10]),
+                format!("prefix:{},suffix:qq", &c(2)[..7]),
+            ],
+        ),
     ] {
         let patterns = patterns(&groups);
-        let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
         let Some(got) = run(&xs, &patterns, "test_may_match") else {
             return;
         };
-        let passed = got.iter().filter(|&&bits| bits & 7 != 0).count();
-        assert!(
-            passed <= 4,
-            "may_match with {patterns} let {passed} cases through"
+        let passed: Vec<usize> = (0..xs.len()).filter(|&i| got[i] & 7 != 0).collect();
+        let tops: Vec<u32> = prefixes.iter().map(|prefix| top_word_of(prefix)).collect();
+        // Only bit 2's range, top - 150000 ..= top + 20000: it holds those of bits 0 and 1.
+        let reached: Vec<usize> = (0..xs.len())
+            .filter(|&i| {
+                let lo = xs[i][7].wrapping_sub(150000);
+                tops.iter().any(|&top| top.wrapping_sub(lo) <= 170000)
+            })
+            .collect();
+        assert_eq!(
+            passed, reached,
+            "cases may_match with {patterns} lets through"
         );
     }
+}
+
+/// The top word of every x whose npub starts with `chars`, which must fix all 32 bits of it.
+fn top_word_of(chars: &str) -> u32 {
+    assert!(chars.len() >= 7);
+    let bits = chars.bytes().take(7).fold(0u64, |acc, c| {
+        (acc << 5) | ALPHABET.iter().position(|&a| a == c).unwrap() as u64
+    });
+    (bits >> 3) as u32
 }
 
 /// Several groups and several conditions per group.
