@@ -97,6 +97,25 @@ fn gpu_matcher_reports_every_power_across_boundaries() {
     check_hits(gpu, &groups, batch, [1, 1], groups.len());
 }
 
+/// A single checksum-only suffix takes the store-before-multiply path. With batch 1
+/// there is no product to save. The other cases hit the last key of a round and the
+/// first key of the next dispatch, including a lane in the partial workgroup.
+#[test]
+fn checksum_only_suffixes() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    for (batch, lane, step, power, chars) in [
+        (1, 0, 0, 0, 1),
+        (5, common::WORKGROUP_SIZE - 1, 8, 1, 5),
+        (64, THREADS - 1, 127, 2, 6),
+    ] {
+        let key = npub_at(lane, step, power);
+        let suffix = format!("suffix:{}", &key[key.len() - chars..]);
+        check_hits(gpu, &[&suffix], batch, [1, 1], 1);
+    }
+}
+
 /// Suffixes of 8 or more characters: the kernel rules keys out from x's low bits before the
 /// multiplication by BETA (fe_suffix_fracs), with each number of low bits it has, on keys under
 /// each power (a, b and c). Taken from keys in the range, so that they match.

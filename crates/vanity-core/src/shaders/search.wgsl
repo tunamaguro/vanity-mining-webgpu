@@ -1,5 +1,5 @@
 // The key search kernel. Needs u256.wgsl, field.wgsl, point.wgsl and the matcher that
-// matcher.rs generates for the patterns in front of it, and a line `const BATCH: u32 = ...;`
+// matcher.rs generates for the patterns in front of it, and constants BATCH and SAVE_PREVIOUS
 // (search.rs puts all of that together).
 //
 // Keys are walked in lanes. The CPU picks a random base key k, and thread i owns the lane
@@ -128,19 +128,35 @@ fn search(
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
         var acc = fe_sub(table[0].x, p.x);
-        prod[0][0] = vec2(acc[0], acc[1]);
-        prod[0][1] = vec2(acc[2], acc[3]);
-        prod[0][2] = vec2(acc[4], acc[5]);
-        prod[0][3] = vec2(acc[6], acc[7]);
-        prod[0][4] = vec2(acc[8], acc[9]);
+        // Only fe_inv reads the last product, directly from acc. Storing the previous
+        // product before each multiply skips that store, including the only store if
+        // batch == 1. This was faster for short suffixes on the UHD 770 under DX12,
+        // but slower for prefixes and contains. Keep their original store order.
+        // SAVE_PREVIOUS is a compile-time constant for each search.
+        if !SAVE_PREVIOUS {
+            prod[0][0] = vec2(acc[0], acc[1]);
+            prod[0][1] = vec2(acc[2], acc[3]);
+            prod[0][2] = vec2(acc[4], acc[5]);
+            prod[0][3] = vec2(acc[6], acc[7]);
+            prod[0][4] = vec2(acc[8], acc[9]);
+        }
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
+            if SAVE_PREVIOUS {
+                prod[j - 1u][0] = vec2(acc[0], acc[1]);
+                prod[j - 1u][1] = vec2(acc[2], acc[3]);
+                prod[j - 1u][2] = vec2(acc[4], acc[5]);
+                prod[j - 1u][3] = vec2(acc[6], acc[7]);
+                prod[j - 1u][4] = vec2(acc[8], acc[9]);
+            }
             acc = fe_mul_wide(acc, fe_sub_wide(table[j].x, p.x));
-            prod[j][0] = vec2(acc[0], acc[1]);
-            prod[j][1] = vec2(acc[2], acc[3]);
-            prod[j][2] = vec2(acc[4], acc[5]);
-            prod[j][3] = vec2(acc[6], acc[7]);
-            prod[j][4] = vec2(acc[8], acc[9]);
+            if !SAVE_PREVIOUS {
+                prod[j][0] = vec2(acc[0], acc[1]);
+                prod[j][1] = vec2(acc[2], acc[3]);
+                prod[j][2] = vec2(acc[4], acc[5]);
+                prod[j][3] = vec2(acc[6], acc[7]);
+                prod[j][4] = vec2(acc[8], acc[9]);
+            }
         }
         // fe_inv keeps many values live, and p.y is not needed again until after it: it waits
         // in this lane's slot of points (written again at the end of the dispatch), word by

@@ -8,7 +8,7 @@ pub const ALPHABET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 pub const NPUB_PREFIX: &str = "npub1";
 
 const KEY_CHARS: usize = 52;
-const CHECKSUM_CHARS: usize = 6;
+pub(crate) const CHECKSUM_CHARS: usize = 6;
 
 const GEN: [u32; 5] = [
     0x3b6a_57b2,

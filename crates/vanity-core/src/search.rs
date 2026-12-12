@@ -531,7 +531,19 @@ async fn create_pipeline(
     patterns: &Patterns,
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
-    let constants = format!("const BATCH: u32 = {batch}u;\n");
+    // A single suffix that only constrains the six checksum characters.
+    // Decide once per pipeline. Prefixes, contains and queued checks keep
+    // the original order of stores to the private product array.
+    let save_previous = match patterns.groups() {
+        [group] => matches!(
+            group.conditions(),
+            [condition] if condition.kind() == crate::pattern::Kind::Suffix
+                && condition.text().len() <= nip19::CHECKSUM_CHARS
+        ),
+        _ => false,
+    };
+    let constants =
+        format!("const BATCH: u32 = {batch}u;\nconst SAVE_PREVIOUS: bool = {save_previous};\n");
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
