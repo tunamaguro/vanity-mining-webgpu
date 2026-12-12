@@ -105,14 +105,13 @@ fn rtx_batch(batch: u32) -> f64 {
     }
 }
 
-/// Like an RTX 4080 up to 262144 threads, and faster with every doubling beyond, so that only
-/// a limit stops the tuner.
+/// Like an RTX 4080 up to 262144 threads, and faster beyond, so that only a limit stops the
+/// tuner.
 fn rtx_threads(threads: u32) -> f64 {
     match threads {
         65536 => 1.0,
         131072 => 1.04,
         262144 => 1.07,
-        524288 => 1.09,
         _ => 1.10,
     }
 }
