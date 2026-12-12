@@ -628,7 +628,7 @@ struct SuffixFracCases {
 
 impl SuffixFracCases {
     fn new() -> Self {
-        let bounds = fieldgen::limb_bounds();
+        let bounds = sub2_bounds();
         let p = big(&P);
         let beta = fieldgen::beta();
         let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
