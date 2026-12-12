@@ -15,8 +15,6 @@ license = "MIT OR Apache-2.0"
 vanity-core = { path = "crates/vanity-core", default-features = false }
 wgpu = "31"
 pollster = "1"
-# Without the default features (regex filters, colours, timestamps): they pulled in regex, jiff
-# and anstream just to show wgpu's driver messages. RUST_LOG=target=level still works.
 env_logger = { version = "0.11", default-features = false }
 num-bigint = "0.5"
 bech32 = "0.12"
