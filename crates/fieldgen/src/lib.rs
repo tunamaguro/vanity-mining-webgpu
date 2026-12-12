@@ -64,7 +64,8 @@ const HEADER: &str = "\
 // little over 13 bits (never 16). Only fe_to_u256 makes the canonical value (below p, in 32-bit words),
 // for the pattern matcher and for the points the CPU reads back. Wider results have restricted
 // uses: fe_add_wide and fe_sub_wide feed fe_mul_wide, and fe_sub2_raw feeds only fe_spread2
-// or the three top word estimates. The generator checks the bounds for each use.
+// or the estimates of the top words and of the low bits (fe_top_word, fe_beta_top_words*,
+// fe_suffix_fracs_*). The generator checks the bounds for each use.
 //
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
@@ -1413,7 +1414,8 @@ pub fn output_path() -> PathBuf {
 /// The whole of `src/shaders/field_limbs.wgsl`.
 pub fn generate() -> String {
     let bounds = limb_bounds();
-    // The candidate matcher also estimates x from fe_sub2_raw, before fe_spread2.
+    // The candidate matcher and the queued check also estimate x from fe_sub2_raw, before
+    // fe_spread2.
     let top_bounds = sub2_bounds(&bounds);
     let mut out = String::from(HEADER);
     let _ = writeln!(out, "//\n// Limb bounds (limb 0 first):");
@@ -1438,7 +1440,7 @@ pub fn generate() -> String {
         fe_beta_top_words(&top_bounds),
         fe_beta_top_words_fine(&top_bounds),
     ];
-    parts.extend(SUFFIX_BITS.map(|r| fe_suffix_fracs(&bounds, r)));
+    parts.extend(SUFFIX_BITS.map(|r| fe_suffix_fracs(&top_bounds, r)));
     parts.push(inv::fe_inv());
     for part in parts {
         out.push_str(&part);

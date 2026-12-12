@@ -2,7 +2,7 @@
 // against the patterns on the GPU and records the ones that match. Needs search.wgsl and the
 // matcher from matcher::wgsl.
 
-// suffix_fracs, fe_to_u256 and fe_beta_to_u256 need the usual limb bounds, so x is carried.
+// fe_to_u256 and fe_beta_to_u256 need the usual limb bounds, so x is carried.
 const CHECK_UNCARRIED_X = false;
 
 fn check(x: Fe, lane: u32, step: u32) {

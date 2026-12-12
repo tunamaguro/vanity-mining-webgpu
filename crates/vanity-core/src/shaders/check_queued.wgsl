@@ -16,8 +16,11 @@
 // THRESHOLD 48 (5.3 KB) was the fastest on both GPUs. When nearly every x gets through, it
 // is slower than check.wgsl (8% on the UHD 770), which is why only some patterns use it.
 
-// suffix_fracs, fe_to_u256 and fe_beta_to_u256 need the usual limb bounds, so x is carried.
-const CHECK_UNCARRIED_X = false;
+// The filter takes x before the carry (the top word and low bit estimates are bounded for the
+// limbs of fe_sub2_raw), and only the x that get through are carried, in flush_checks: for an 8
+// character suffix, the RTX 4080 ran 1 to 2% faster and the UHD 770 under Vulkan up to 2%
+// (under DX12, 0.8% slower for 8 characters and up to 0.5% faster for 9 and 10).
+const CHECK_UNCARRIED_X = true;
 
 // How many queued x make every thread take its share.
 const THRESHOLD: u32 = 48u;
@@ -58,7 +61,7 @@ fn flush_checks(local_index: u32, now: bool) {
     }
     for (var i = local_index; i < n; i += 64u) {
         let w = queue_x[i];
-        let x = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x, w[4].y);
+        let x = fe_spread2(Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x, w[4].y));
         let lane = queue_where[i].x;
         let step = queue_where[i].y;
         // As in check.wgsl.

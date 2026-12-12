@@ -19,7 +19,8 @@
 // little over 13 bits (never 16). Only fe_to_u256 makes the canonical value (below p, in 32-bit words),
 // for the pattern matcher and for the points the CPU reads back. Wider results have restricted
 // uses: fe_add_wide and fe_sub_wide feed fe_mul_wide, and fe_sub2_raw feeds only fe_spread2
-// or the three top word estimates. The generator checks the bounds for each use.
+// or the estimates of the top words and of the low bits (fe_top_word, fe_beta_top_words*,
+// fe_suffix_fracs_*). The generator checks the bounds for each use.
 //
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
@@ -1237,7 +1238,7 @@ fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-6 y / p)), whose top 6 bits
 // the low 6 bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_6[m] (mod 2^32).
-const SUFFIX_FRAC_WIDTHS_6 = vec3<u32>(16u, 86482u, 86499u);
+const SUFFIX_FRAC_WIDTHS_6 = vec3<u32>(64u, 335897u, 335962u);
 fn fe_suffix_fracs_6(a: Fe) -> vec3<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1261,12 +1262,12 @@ fn fe_suffix_fracs_6(a: Fe) -> vec3<u32> {
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0xc4000000u + a18 * 0x10u + a19 * 0x20000u;
     let s1 = a0 * 0x39eba5a8u + a1 * 0x74b515b2u + a2 * 0xa2b657c0u + a3 * 0xcaf80e20u + a4 * 0x1c41b99u + a5 * 0x8373223cu + a6 * 0x64479eacu + a7 * 0xf3d58686u + a8 * 0xb0d0d3a6u + a9 * 0x1a74ce78u + a10 * 0x99cf0497u + a11 * 0xe092ea25u + a12 * 0x5d44bd62u + a13 * 0x97ac4caeu + a14 * 0x8995c139u + a15 * 0xb8272d85u + a16 * 0xe5b0a3b1u + a17 * 0x14763f36u + a18 * 0xc7e6dee7u + a19 * 0xdbdcf494u;
-    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 86499u);
+    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 335962u);
 }
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-11 y / p)), whose top 11 bits
 // the low 11 bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_11[m] (mod 2^32).
-const SUFFIX_FRAC_WIDTHS_11 = vec3<u32>(4098u, 71083u, 75182u);
+const SUFFIX_FRAC_WIDTHS_11 = vec3<u32>(16386u, 277191u, 293578u);
 fn fe_suffix_fracs_11(a: Fe) -> vec3<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1290,12 +1291,12 @@ fn fe_suffix_fracs_11(a: Fe) -> vec3<u32> {
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0xa6200000u + a19 * 0x1000u;
     let s1 = a0 * 0x91cf5d2du + a1 * 0xeba5a8adu + a2 * 0xb515b2beu + a3 * 0xb657c071u + a4 * 0xf80e20dcu + a5 * 0xc41b9911u + a6 * 0x73223cf5u + a7 * 0x479eac34u + a8 * 0xd586869du + a9 * 0xd0d3a673u + a10 * 0x74ce7824u + a11 * 0xcf049751u + a12 * 0x92ea25ebu + a13 * 0x44bd6265u + a14 * 0xac4cae09u + a15 * 0x95c1396cu + a16 * 0x272d851du + a17 * 0xb0a3b1f9u + a18 * 0x763f36f7u + a19 * 0xe6dee7a4u;
-    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 75182u);
+    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 293578u);
 }
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-16 y / p)), whose top 16 bits
 // the low 16 bits of y fix, in lo ..= lo + SUFFIX_FRAC_WIDTHS_16[m] (mod 2^32).
-const SUFFIX_FRAC_WIDTHS_16 = vec3<u32>(128u, 93722u, 93851u);
+const SUFFIX_FRAC_WIDTHS_16 = vec3<u32>(512u, 367484u, 367997u);
 fn fe_suffix_fracs_16(a: Fe) -> vec3<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1319,7 +1320,7 @@ fn fe_suffix_fracs_16(a: Fe) -> vec3<u32> {
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0x35310000u + a1 * 0x20000000u + a19 * 0x80u;
     let s1 = a0 * 0xa48e7ae9u + a1 * 0xcf5d2d45u + a2 * 0xa5a8ad95u + a3 * 0x15b2be03u + a4 * 0x57c07106u + a5 * 0xe20dcc8u + a6 * 0x1b9911e7u + a7 * 0x223cf561u + a8 * 0x9eac3434u + a9 * 0x86869d33u + a10 * 0xd3a673c1u + a11 * 0xce7824bau + a12 * 0x497512fu + a13 * 0xea25eb13u + a14 * 0xbd626570u + a15 * 0x4cae09cbu + a16 * 0xc1396c28u + a17 * 0x2d851d8fu + a18 * 0xa3b1f9b7u + a19 * 0x3f36f73du;
-    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 93851u);
+    return vec3<u32>(s0, s1, 0u - (s0 + s1) - 367997u);
 }
 
 // a in the limbs of fe_inv: 19 limbs of 14 bits, limbs 0..17 two to a word and limb 18
