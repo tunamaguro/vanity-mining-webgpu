@@ -83,8 +83,9 @@ var<private> has_lane: bool;
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
 @group(0) @binding(3) var<storage, read_write> hits: Hits;
-// table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs.
-@group(0) @binding(4) var<storage, read> table: array<FePoint>;
+// Binding 4 is the table, table[0] = KEYS G and table[j] = j G for j = 1..HALF, in Fe limbs.
+// search.rs declares it with `fn table_x(j: u32) -> Fe` and `fn table_point(j: u32) -> FePoint`:
+// as a uniform buffer when it fits (TABLE_UNIFORM in search.rs), else as a storage buffer.
 
 fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
     let slot = atomicAdd(&hits.count, 1u);
@@ -126,8 +127,8 @@ fn search(
     for (var round = 0u; round < params.rounds; round++) {
         let centre = round * KEYS + HALF;
 
-        // prod[j] = d[0] * ... * d[j], with d[j] = table[j].x - p.x.
-        var acc = fe_sub(table[0].x, p.x);
+        // prod[j] = d[0] * ... * d[j], with d[j] = table_x(j) - p.x.
+        var acc = fe_sub(table_x(0u), p.x);
         prod[0][0] = vec2(acc[0], acc[1]);
         prod[0][1] = vec2(acc[2], acc[3]);
         prod[0][2] = vec2(acc[4], acc[5]);
@@ -135,7 +136,7 @@ fn search(
         prod[0][4] = vec2(acc[8], acc[9]);
         let batch = params.batch;
         for (var j = 1u; j < batch; j++) {
-            acc = fe_mul_wide(acc, fe_sub_wide(table[j].x, p.x));
+            acc = fe_mul_wide(acc, fe_sub_wide(table_x(j), p.x));
             prod[j][0] = vec2(acc[0], acc[1]);
             prod[j][1] = vec2(acc[2], acc[3]);
             prod[j][2] = vec2(acc[4], acc[5]);
@@ -163,9 +164,9 @@ fn search(
                 let w = prod[k - 1u];
                 inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
                     w[3].x, w[3].y, w[4].x, w[4].y));
-                inv = fe_mul_wide(inv, fe_sub_wide(table[k].x, p.x));
+                inv = fe_mul_wide(inv, fe_sub_wide(table_x(k), p.x));
             }
-            let q = table[k];
+            let q = table_point(k);
             // Two passes for every table entry, with one check between them (the shader stays
             // small that way). For table[k] = kG they check C + kG, then C - kG, whose slope
             // uses -q.y. table[0] = KEYS G comes last: the first pass checks the centre C

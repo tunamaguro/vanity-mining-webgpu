@@ -75,6 +75,14 @@ pub const MAX_BATCH: u32 = 1024;
 /// counted in [`Batch::dropped`] but lost.
 pub const HIT_CAPACITY: u32 = 4096;
 
+/// Bytes of one table point in `FePoint` form: 20 words.
+const TABLE_POINT_BYTES: u32 = 80;
+
+/// The largest batch whose table goes in a uniform buffer: every device can bind 64 KiB as one
+/// (WebGPU's minimum for `maxUniformBufferBindingSize`). Larger batches keep it in a storage
+/// buffer.
+const TABLE_UNIFORM_MAX_BATCH: u32 = 65536 / TABLE_POINT_BYTES;
+
 /// u32 words per `Hit` in `shaders/search.wgsl`: lane, step, power, group.
 const HIT_WORDS: usize = 4;
 
@@ -245,6 +253,7 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let uniform_table = batch <= TABLE_UNIFORM_MAX_BATCH;
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
             contents: &to_bytes(
@@ -254,7 +263,11 @@ impl Search {
                     .collect::<Vec<u32>>()
                     .as_slice(),
             ),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: if uniform_table {
+                wgpu::BufferUsages::UNIFORM
+            } else {
+                wgpu::BufferUsages::STORAGE
+            },
         });
         // The count, then HIT_CAPACITY hits.
         let hits_size = 4 * (1 + HIT_WORDS as u64 * u64::from(HIT_CAPACITY));
@@ -291,7 +304,14 @@ impl Search {
                 layout_entry(1, wgpu::BufferBindingType::Uniform),
                 layout_entry(2, storage(true)),
                 layout_entry(3, storage(false)),
-                layout_entry(4, storage(true)),
+                layout_entry(
+                    4,
+                    if uniform_table {
+                        wgpu::BufferBindingType::Uniform
+                    } else {
+                        storage(true)
+                    },
+                ),
             ],
         });
         let entries: Vec<wgpu::BindGroupEntry> = [&points, &params, &checksum_table, &hits, &table]
@@ -525,6 +545,42 @@ impl Search {
     }
 }
 
+/// The table of `shaders/search.wgsl` in a uniform buffer. Every thread of a workgroup reads
+/// the same entry at the same time, which is what uniform buffers are made for. Their arrays
+/// need elements aligned to 16 bytes, so each `FePoint` is 5 vec4 (the same bytes as in a
+/// storage buffer).
+const TABLE_UNIFORM: &str = "
+@group(0) @binding(4) var<uniform> table: array<array<vec4<u32>, 5>, BATCH>;
+
+fn table_x(j: u32) -> Fe {
+    let a = table[j][0];
+    let b = table[j][1];
+    let c = table[j][2];
+    return Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y);
+}
+
+fn table_point(j: u32) -> FePoint {
+    let c = table[j][2];
+    let d = table[j][3];
+    let e = table[j][4];
+    return FePoint(table_x(j), Fe(c.z, c.w, d.x, d.y, d.z, d.w, e.x, e.y, e.z, e.w));
+}
+";
+
+/// The table of `shaders/search.wgsl` in a storage buffer, for batches above
+/// [`TABLE_UNIFORM_MAX_BATCH`].
+const TABLE_STORAGE: &str = "
+@group(0) @binding(4) var<storage, read> table: array<FePoint>;
+
+fn table_x(j: u32) -> Fe {
+    return table[j].x;
+}
+
+fn table_point(j: u32) -> FePoint {
+    return table[j];
+}
+";
+
 async fn create_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
@@ -532,6 +588,11 @@ async fn create_pipeline(
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
     let constants = format!("const BATCH: u32 = {batch}u;\n");
+    let table = if batch <= TABLE_UNIFORM_MAX_BATCH {
+        TABLE_UNIFORM
+    } else {
+        TABLE_STORAGE
+    };
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
@@ -545,6 +606,7 @@ async fn create_pipeline(
         shader::FIELD,
         shader::POINT,
         matcher.as_str(),
+        table,
         shader::SEARCH,
         check,
     ]
