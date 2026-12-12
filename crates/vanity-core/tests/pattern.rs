@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::sync::LazyLock;
+
 use common::{SplitMix64, U256, be_bytes, check_with, hex};
 use vanity_core::matcher;
 use vanity_core::nip19::{self, ALPHABET, NPUB_PREFIX};
@@ -16,6 +18,16 @@ use vanity_core::shader;
 const KERNELS: &str = include_str!("shaders/pattern_test.wgsl");
 const CHECKSUM_KERNEL: &str = include_str!("shaders/checksum_test.wgsl");
 const NO_MATCH: u32 = u32::MAX;
+
+/// How far below the case's top word test_may_match's bit 2 range starts, which leaves the top
+/// word far from both ends of the range.
+const WIDE_BELOW: u32 = 150000;
+
+/// The width of test_may_match's bit 2 range: that of fe_beta_top_words's wider one.
+static WIDE_WIDTH: LazyLock<u32> = LazyLock::new(|| {
+    let plan = fieldgen::beta_top(&fieldgen::sub2_bounds(&fieldgen::limb_bounds()));
+    u32::try_from(plan.widths.into_iter().max().unwrap()).unwrap()
+});
 
 /// npub_checksum of every case agrees with the last 6 characters of its npub.
 #[test]
@@ -97,27 +109,30 @@ fn may_match_rules_out() {
     let cases = cases();
     let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
     let c = |i: usize| &cases[i].1[..];
-    for (prefixes, groups) in [
-        (vec![&c(0)[..7]], vec![format!("prefix:{}", &c(0)[..7])]),
-        (
-            vec![&c(1)[..10], &c(2)[..7]],
-            vec![
-                format!("prefix:{}", &c(1)[..10]),
-                format!("prefix:{},suffix:qq", &c(2)[..7]),
-            ],
-        ),
+    for groups in [
+        vec![format!("prefix:{}", &c(0)[..7])],
+        vec![
+            format!("prefix:{}", &c(1)[..10]),
+            format!("prefix:{},suffix:qq", &c(2)[..7]),
+        ],
     ] {
         let patterns = patterns(&groups);
         let Some(got) = run(&xs, &patterns, "test_may_match") else {
             return;
         };
         let passed: Vec<usize> = (0..xs.len()).filter(|&i| got[i] & 7 != 0).collect();
-        let tops: Vec<u32> = prefixes.iter().map(|prefix| top_word_of(prefix)).collect();
-        // Only bit 2's range, top - 150000 ..= top + 20000: it holds those of bits 0 and 1.
+        let tops: Vec<u32> = groups
+            .iter()
+            .map(|group| {
+                let prefix = group.split(',').find_map(|c| c.strip_prefix("prefix:"));
+                top_word_of(prefix.unwrap())
+            })
+            .collect();
+        // Only bit 2's range: it holds those of bits 0 and 1.
         let reached: Vec<usize> = (0..xs.len())
             .filter(|&i| {
-                let lo = xs[i][7].wrapping_sub(150000);
-                tops.iter().any(|&top| top.wrapping_sub(lo) <= 170000)
+                let lo = xs[i][7].wrapping_sub(WIDE_BELOW);
+                tops.iter().any(|&top| top.wrapping_sub(lo) <= *WIDE_WIDTH)
             })
             .collect();
         assert_eq!(
@@ -224,10 +239,15 @@ fn run(xs: &[U256], patterns: &Patterns, entry_point: &str) -> Option<Vec<u32>> 
     } else {
         ""
     };
+    let wide_range = format!(
+        "const WIDE_BELOW = {WIDE_BELOW}u;\nconst WIDE_WIDTH = {}u;",
+        *WIDE_WIDTH
+    );
     let source = [
         shader::U256,
         shader::FIELD,
         &matcher,
+        &wide_range,
         KERNELS,
         checksum_kernel,
     ]
