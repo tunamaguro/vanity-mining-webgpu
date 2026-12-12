@@ -231,7 +231,7 @@ fn random_base() {
         return;
     };
     let new = || {
-        pollster::block_on(Search::random(gpu, patterns(&["prefix:q"]), THREADS))
+        vanity_core::block_on(Search::random(gpu, patterns(&["prefix:q"]), THREADS))
             .unwrap_or_else(|e| panic!("{e:?}"))
     };
     let (a, b) = (new(), new());
@@ -242,7 +242,7 @@ fn random_base() {
     );
 
     // The start points come from the CPU, so this holds even before the kernel walks.
-    let got = pollster::block_on(a.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
+    let got = vanity_core::block_on(a.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
     let half = u64::from(a.batch() - 1);
     for (lane, got) in (0..THREADS).zip(&got) {
         let expected = point_words(&ProjectivePoint::mul_by_generator(
@@ -281,7 +281,7 @@ fn new_search(
     base: &BigUint,
     batch: u32,
 ) -> Search {
-    pollster::block_on(Search::with_batch(
+    vanity_core::block_on(Search::with_batch(
         gpu,
         patterns.clone(),
         scalar(base),
@@ -292,7 +292,7 @@ fn new_search(
 }
 
 fn advance(search: &mut Search, rounds: u32) -> Batch {
-    pollster::block_on(search.advance(rounds)).unwrap_or_else(|e| panic!("{e:?}"))
+    vanity_core::block_on(search.advance(rounds)).unwrap_or_else(|e| panic!("{e:?}"))
 }
 
 /// k + lane·2^64 + step (mod n).
@@ -326,7 +326,7 @@ fn check_lanes(search: &Search, base: &BigUint) {
         );
     }
 
-    let got = pollster::block_on(search.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
+    let got = vanity_core::block_on(search.read_points()).unwrap_or_else(|e| panic!("{e:?}"));
     let inputs: Vec<String> = keys
         .iter()
         .enumerate()

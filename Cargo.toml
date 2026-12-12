@@ -14,7 +14,6 @@ license = "MIT OR Apache-2.0"
 # Without os-rng, so the browser build can leave getrandom out; the CLI turns it on.
 vanity-core = { path = "crates/vanity-core", default-features = false }
 wgpu = "31"
-pollster = "1"
 env_logger = { version = "0.11", default-features = false }
 num-bigint = "0.5"
 lexopt = "0.3"

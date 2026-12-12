@@ -40,7 +40,7 @@ pub const P: U256 = [
 /// set, in which case this panics instead.
 pub fn gpu() -> Option<&'static Gpu> {
     static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
-    GPU.get_or_init(|| match pollster::block_on(Gpu::new()) {
+    GPU.get_or_init(|| match vanity_core::block_on(Gpu::new()) {
         Ok(gpu) => Some(gpu),
         Err(e) if std::env::var_os("VANITY_REQUIRE_GPU").is_some() => panic!("{e:?}"),
         Err(e) => {
@@ -96,8 +96,8 @@ pub fn run(
         label: Some(entry_point),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    if pollster::block_on(scope.pop()).is_some() {
-        let info = pollster::block_on(module.get_compilation_info());
+    if vanity_core::block_on(scope.pop()).is_some() {
+        let info = vanity_core::block_on(module.get_compilation_info());
         panic!(
             "{entry_point}: the WGSL does not compile\n{}",
             describe_compilation(&info)

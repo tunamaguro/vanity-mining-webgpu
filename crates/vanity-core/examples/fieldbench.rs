@@ -20,7 +20,7 @@ const THREADS: u32 = 1 << 18;
 const MULS: u32 = 4096;
 
 fn main() {
-    let gpu = pollster::block_on(Gpu::new()).expect("a GPU");
+    let gpu = vanity_core::block_on(Gpu::new()).expect("a GPU");
     let info = gpu.adapter.get_info();
     println!("# adapter: {} ({:?})", info.name, info.backend);
     let args: Vec<String> = std::env::args().skip(1).collect();

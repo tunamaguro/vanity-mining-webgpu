@@ -18,5 +18,4 @@ k256.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-pollster.workspace = true
 num-bigint.workspace = true

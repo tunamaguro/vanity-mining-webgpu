@@ -38,7 +38,7 @@ struct Options {
 
 fn main() {
     let options = parse();
-    let gpu = pollster::block_on(Gpu::new()).expect("a GPU");
+    let gpu = vanity_core::block_on(Gpu::new()).expect("a GPU");
     let info = gpu.adapter.get_info();
     println!(
         "# adapter: {} ({:?}, {} {})",
@@ -97,7 +97,7 @@ fn measure(
     options: &Options,
 ) -> Option<(f64, Duration)> {
     let created = Instant::now();
-    let mut search = pollster::block_on(Search::with_batch(
+    let mut search = vanity_core::block_on(Search::with_batch(
         gpu,
         patterns.clone(),
         base(),
@@ -171,7 +171,7 @@ fn measure(
 /// patterns but does happen at billions of keys per second; it is printed (to stderr, without
 /// the secret key) and the timing goes on, since finding it is part of the work being timed.
 fn advance(search: &mut Search, steps: u32) -> u64 {
-    let batch = pollster::block_on(search.advance(steps)).expect("dispatch");
+    let batch = vanity_core::block_on(search.advance(steps)).expect("dispatch");
     for found in &batch.found {
         eprintln!("# found {found:?}");
     }
