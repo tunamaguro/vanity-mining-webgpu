@@ -41,6 +41,9 @@ craneLib.buildPackage (
   // {
     inherit cargoArtifacts dontStrip;
 
+    # Not the default members, which include fieldgen: its binary is for development only.
+    cargoExtraArgs = "--locked -p vanity-cli";
+
     # Tests run explicitly via `checks.test`, not on every package build.
     doCheck = false;
 

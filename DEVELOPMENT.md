@@ -5,6 +5,7 @@
 - `crates/vanity-core`: CLI と Web 版が共有するコア (wgpu での探索、WGSL、パターン)
 - `crates/vanity-cli`: コマンドライン版 `nostr-vanity`
 - `crates/vanity-web`: Web 版。Rust 側は wasm-bindgen の薄いラッパーで、画面は `www/` の HTML・JavaScript・CSS
+- `crates/fieldgen`: vanity-core の `field_limbs.wgsl` を出力する生成器
 
 ## 開発環境
 
@@ -29,7 +30,7 @@ WSL2 には NVIDIA の Vulkan ドライバが無いので、devshell は `/dev/d
 
 ## 生成するファイル
 
-`crates/vanity-core/src/shaders/field_limbs.wgsl` は `tests/fieldgen/` の生成器が出力したファイルで、手で編集しません。生成器を変えたら `VANITY_REGENERATE=1 cargo test --test codegen` で書き直します。ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致することを確かめます。
+`crates/vanity-core/src/shaders/field_limbs.wgsl` は `crates/fieldgen` の生成器が出力したファイルで、手で編集しません。生成器を変えたら `cargo run -p fieldgen` で書き直します。ふだんの `cargo test` は、コミットされたファイルが生成器の出力と一致することを確かめます。
 
 ## 速さの計測
 

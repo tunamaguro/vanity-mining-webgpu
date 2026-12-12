@@ -1,6 +1,6 @@
 // Test kernels for the Fe functions of shaders/field_limbs.wgsl on loose limbs (appended after
 // u256.wgsl and field.wgsl). Case i reads a[i] (and b[i]) as limbs and writes the canonical
-// result, 8 words, to out[i * 8 ..].
+// result, 8 words, to out[i * 8 ..], unless its comment says otherwise.
 
 @group(0) @binding(0) var<storage, read> a: array<Fe>;
 @group(0) @binding(1) var<storage, read> b: array<Fe>;
@@ -13,15 +13,6 @@ fn test_to_u256(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     store_result(i, fe_to_u256(a[i]));
-}
-
-@compute @workgroup_size(64)
-fn test_add(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&a) {
-        return;
-    }
-    store_result(i, fe_to_u256(fe_add(a[i], b[i])));
 }
 
 @compute @workgroup_size(64)
@@ -73,18 +64,22 @@ fn test_beta_top_words(@builtin(global_invocation_id) id: vec3<u32>) {
     store_result(i, U256(tops.x, tops.y, fine.x, fine.y, 0u, 0u, 0u, 0u));
 }
 
-// out[i * 8..] is fe_suffix_fracs_6 (3 words), fe_suffix_fracs_11 (3) and the first 2 of
-// fe_suffix_fracs_16 (its last is worked out like that of the others).
+// out[i * 9..] is fe_suffix_fracs_6, fe_suffix_fracs_11 and fe_suffix_fracs_16, 3 words each.
 @compute @workgroup_size(64)
 fn test_suffix_fracs(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&a) {
         return;
     }
-    let f6 = fe_suffix_fracs_6(a[i]);
-    let f11 = fe_suffix_fracs_11(a[i]);
-    let f16 = fe_suffix_fracs_16(a[i]);
-    store_result(i, U256(f6.x, f6.y, f6.z, f11.x, f11.y, f11.z, f16.x, f16.y));
+    store_fracs(i * 9u, fe_suffix_fracs_6(a[i]));
+    store_fracs(i * 9u + 3u, fe_suffix_fracs_11(a[i]));
+    store_fracs(i * 9u + 6u, fe_suffix_fracs_16(a[i]));
+}
+
+fn store_fracs(at: u32, fracs: vec3<u32>) {
+    out[at] = fracs.x;
+    out[at + 1u] = fracs.y;
+    out[at + 2u] = fracs.z;
 }
 
 // out[i * 8] is fe_top_word (the rest is 0).
@@ -139,7 +134,7 @@ fn test_sub2(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= n {
         return;
     }
-    store_result(i, fe_to_u256(fe_sub2(a[i], b[i], a[n - 1u - i])));
+    store_result(i, fe_to_u256(fe_spread2(fe_sub2_raw(a[i], b[i], a[n - 1u - i]))));
 }
 
 @compute @workgroup_size(64)

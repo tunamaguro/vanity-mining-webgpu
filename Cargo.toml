@@ -1,9 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/vanity-core", "crates/vanity-cli", "crates/vanity-web"]
+members = [
+  "crates/vanity-core",
+  "crates/vanity-cli",
+  "crates/vanity-web",
+  "crates/fieldgen",
+]
 # vanity-web is only meant for wasm32-unknown-unknown, so a plain `cargo build` leaves it out.
 # Build it with `cargo build -p vanity-web --target wasm32-unknown-unknown`, or `nix build .#web`.
-default-members = ["crates/vanity-core", "crates/vanity-cli"]
+default-members = ["crates/vanity-core", "crates/vanity-cli", "crates/fieldgen"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,9 +18,12 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 # Without os-rng, so the browser build can leave getrandom out; the CLI turns it on.
 vanity-core = { path = "crates/vanity-core", default-features = false }
+fieldgen = { path = "crates/fieldgen" }
 wgpu = "31"
 env_logger = { version = "0.11", default-features = false }
 num-bigint = "0.5"
+# Without fork and timeout, which run each case in a child process: the GPU tests do not need it.
+proptest = { version = "1", default-features = false, features = ["std"] }
 lexopt = "0.3"
 k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 # Pinned exactly: the wasm-bindgen CLI that generates the JavaScript glue must be the same

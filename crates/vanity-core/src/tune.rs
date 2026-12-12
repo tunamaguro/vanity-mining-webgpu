@@ -298,7 +298,6 @@ impl BatchTuner {
             {
                 return self.try_setup(next);
             }
-            // The batch is settled: on to the threads, from the fastest setup so far.
             self.trying_threads = true;
             let (best, best_round_seconds, best_rate) = self.fastest();
             return self.try_more_threads(best, best_round_seconds, best_rate);

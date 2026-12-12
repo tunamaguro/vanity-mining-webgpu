@@ -21,6 +21,11 @@
 //! under a mask, and stops at the first that differs. A contains needs the whole checksum:
 //! taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words, which the
 //! kernel copies into workgroup memory once.
+//!
+//! `may_match`, the first comparisons of a contains and the filter of the check shaders join
+//! their tests with `|` and `&`, not `||` and `&&`: every key goes through them, and
+//! short-circuiting would make a branch of each operator, where `|` and `&` keep them
+//! straight-line.
 
 use core::fmt::Write as _;
 
@@ -291,7 +296,7 @@ pub fn wgsl_candidates(patterns: &Patterns) -> String {
 }
 
 /// The numbers of x's low bits that `shaders/field_limbs.wgsl` has a `fe_suffix_fracs_<r>` for
-/// (tests/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
+/// (crates/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
 const SUFFIX_FRAC_BITS: [u32; 3] = [6, 11, 16];
 
 /// The low bits of x that the single-place conditions of `group` fix: how many of them, from
@@ -431,7 +436,6 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
         }
         groups.push(format!("({})", tests.join(" & ")));
     }
-    // One expression without branches: `|` and `&` do not short-circuit.
     let _ = writeln!(w, "    return {};", groups.join("\n        | "));
     let _ = writeln!(w, "}}");
 }
@@ -455,7 +459,6 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
             let gate = contains_gate(many);
             // (None if some place is all checksum: the gate could not rule anything out.)
             if let Some(gate) = &gate {
-                // `|` does not short-circuit, so this is straight-line code.
                 let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
                 let _ = writeln!(w, "            if !({}) {{", parts.join(" | "));
                 let _ = writeln!(w, "                holds = false;");
@@ -830,8 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn low_bits_for_long_suffixes() {
+    fn p_inv_inverts_the_low_word_of_p() {
         assert_eq!(0xffff_fc2fu32.wrapping_mul(P_INV), 1);
+    }
+
+    #[test]
+    fn low_bits_for_long_suffixes() {
         let bits = |groups: &[&str]| {
             let groups = groups.iter().map(|g| g.parse().unwrap()).collect();
             suffix_frac_bits(&Patterns::new(groups).unwrap())
@@ -848,7 +855,10 @@ mod tests {
         assert_eq!(bits(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]), None);
         assert_eq!(bits(&["prefix:zzzzzzzz,suffix:zzszzzzzz"]), Some(11));
         assert_eq!(bits(&["contains:zzszzzzzz"]), None);
-        // Every fe_suffix_fracs_<r> is there.
+    }
+
+    #[test]
+    fn field_has_fe_suffix_fracs_for_every_suffix_frac_bits() {
         for r in SUFFIX_FRAC_BITS {
             assert!(crate::shader::FIELD.contains(&format!("fn fe_suffix_fracs_{r}(")));
         }

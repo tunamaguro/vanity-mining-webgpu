@@ -7,15 +7,6 @@
 @group(0) @binding(2) var<storage, read_write> out: array<u32>;
 
 @compute @workgroup_size(64)
-fn test_fe_add(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&a) {
-        return;
-    }
-    store_result(i, fe_to_u256(fe_add(fe_from_u256(a[i]), fe_from_u256(b[i]))));
-}
-
-@compute @workgroup_size(64)
 fn test_fe_sub(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&a) {

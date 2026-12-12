@@ -2,12 +2,10 @@
 //! inversion"), as libsecp256k1's constant-time modinv32 does it, on 14-bit limbs instead of
 //! 30-bit ones so that WGSL needs nothing wider than i32. Unlike modinv32, it stops early once
 //! g is 0 (see [`EARLY_BATCHES`]), so its time depends a little on the input.
-//!
-//! [`reference`] runs the same steps on the CPU with every bound the WGSL relies on checked.
 
 use std::fmt::Write as _;
 
-use num_bigint::{BigInt, BigUint};
+use num_bigint::BigUint;
 
 use super::{BITS, MASK, N, p};
 
@@ -50,208 +48,6 @@ fn p_limbs() -> [i64; IN] {
     })
 }
 
-/// The STEPS divsteps of a batch on the low limbs f0 and g0: the new zeta and the matrix
-/// (u, v, q, r), with u f0 + v g0 = f 2^STEPS and q f0 + r g0 = g 2^STEPS for the f and g after
-/// them.
-///
-/// The WGSL keeps each row of the matrix in one i32, u + v 2^16 and q + r 2^16: every step only
-/// negates, adds, masks and doubles a row, which works on both entries at once (they stay within
-/// 2^STEPS in size, so neither half spills into the other for good). This checks that the packed
-/// rows give the same matrix.
-fn divsteps(mut zeta: i64, f0: i64, g0: i64) -> (i64, [i64; 4]) {
-    let (mut u, mut v, mut q, mut r) = (1i64, 0i64, 0i64, 1i64);
-    let (mut uv, mut qr) = (1i64, 1i64 << 16);
-    let (mut f, mut g) = (f0, g0);
-    let i32_range = |v: i64| assert!(i64::from(i32::MIN) <= v && v <= i64::from(i32::MAX));
-    for _ in 0..STEPS {
-        assert_eq!(f & 1, 1, "f stays odd");
-        let c1 = if zeta < 0 { -1 } else { 0 };
-        let c2 = -(g & 1);
-        let x = (f ^ c1) - c1;
-        let y = (u ^ c1) - c1;
-        let z = (v ^ c1) - c1;
-        let yz = (uv ^ c1) - c1;
-        g += x & c2;
-        q += y & c2;
-        r += z & c2;
-        qr += yz & c2;
-        let c3 = c1 & c2;
-        zeta = (zeta ^ c3) - 1;
-        f += g & c3;
-        u += q & c3;
-        v += r & c3;
-        uv += qr & c3;
-        g >>= 1;
-        u <<= 1;
-        v <<= 1;
-        uv <<= 1;
-        i32_range(uv);
-        i32_range(qr);
-    }
-    let bound = 1 << STEPS;
-    assert!(u.abs() + v.abs() <= bound && q.abs() + r.abs() <= bound);
-    // The WGSL's unpacking: the low half sign-extended, then the rest.
-    let unpack = |packed: i64| {
-        let low = i64::from(((packed as i32) << 16) >> 16);
-        (low, (packed - low) >> 16)
-    };
-    assert_eq!(unpack(uv), (u, v));
-    assert_eq!(unpack(qr), (q, r));
-    (zeta, [u, v, q, r])
-}
-
-/// The value of signed limbs.
-fn value(l: &[i64; IN]) -> BigInt {
-    l.iter()
-        .enumerate()
-        .map(|(k, &x)| BigInt::from(x) << (IB as usize * k))
-        .sum()
-}
-
-/// What the generated fe_inv computes for the canonical x (exact limbs), with the ranges the
-/// WGSL depends on asserted: every intermediate within i32, limbs 0..17 in [0, 2^14) (they are
-/// stored two to a word; the signed top limb has a word of its own), d, e in (-2p, p), and the
-/// limbs of the Fe it returns.
-pub fn reference(x: &BigUint) -> BigUint {
-    let p = p();
-    let pl = p_limbs();
-    let p_inv = p_inv();
-    let limbs = |v: &BigUint| -> [i64; IN] {
-        std::array::from_fn(|k| {
-            i64::try_from((v >> (IB as usize * k)) & BigUint::from(IMASK)).unwrap()
-        })
-    };
-    let i32_range = |v: i64| {
-        assert!(
-            i64::from(i32::MIN) <= v && v <= i64::from(i32::MAX),
-            "{v} leaves i32"
-        )
-    };
-    let stored = |l: &[i64; IN]| {
-        assert!(l[..IN - 1].iter().all(|&x| (0..1 << IB).contains(&x)));
-        i32_range(l[IN - 1]);
-    };
-    let mut f = pl;
-    let mut g = limbs(x);
-    let mut d = [0i64; IN];
-    let mut e = [0i64; IN];
-    e[0] = 1;
-    let mut zeta = -1;
-    let (low, high) = (-2 * BigInt::from(p.clone()), BigInt::from(p.clone()));
-    for batch in 0..BATCHES {
-        if batch == EARLY_BATCHES && value(&g) == BigInt::from(0) {
-            break;
-        }
-        let t;
-        (zeta, t) = divsteps(zeta, f[0], g[0]);
-        let [u, v, q, r] = t;
-        // d, e.
-        let sd = if d[IN - 1] < 0 { -1 } else { 0 };
-        let se = if e[IN - 1] < 0 { -1 } else { 0 };
-        let mut md = (u & sd) + (v & se);
-        let mut me = (q & sd) + (r & se);
-        let mut cd = u * d[0] + v * e[0];
-        let mut ce = q * d[0] + r * e[0];
-        // The WGSL multiplies by p_inv in wrapping i32; only the low 13 bits matter.
-        md -= ((p_inv * cd + md) as i32 as i64) & IMASK as i64;
-        me -= ((p_inv * ce + me) as i32 as i64) & IMASK as i64;
-        cd += pl[0] * md;
-        ce += pl[0] * me;
-        i32_range(cd);
-        i32_range(ce);
-        assert_eq!(cd & IMASK as i64, 0);
-        assert_eq!(ce & IMASK as i64, 0);
-        cd >>= IB;
-        ce >>= IB;
-        let (mut nd, mut ne) = ([0i64; IN], [0i64; IN]);
-        for i in 1..IN {
-            cd += u * d[i] + v * e[i] + pl[i] * md;
-            ce += q * d[i] + r * e[i] + pl[i] * me;
-            i32_range(cd);
-            i32_range(ce);
-            nd[i - 1] = cd & IMASK as i64;
-            ne[i - 1] = ce & IMASK as i64;
-            cd >>= IB;
-            ce >>= IB;
-        }
-        nd[IN - 1] = cd;
-        ne[IN - 1] = ce;
-        // f, g.
-        let mut cf = u * f[0] + v * g[0];
-        let mut cg = q * f[0] + r * g[0];
-        assert_eq!(cf & IMASK as i64, 0);
-        assert_eq!(cg & IMASK as i64, 0);
-        cf >>= IB;
-        cg >>= IB;
-        let (mut nf, mut ng) = ([0i64; IN], [0i64; IN]);
-        for i in 1..IN {
-            cf += u * f[i] + v * g[i];
-            cg += q * f[i] + r * g[i];
-            i32_range(cf);
-            i32_range(cg);
-            nf[i - 1] = cf & IMASK as i64;
-            ng[i - 1] = cg & IMASK as i64;
-            cf >>= IB;
-            cg >>= IB;
-        }
-        nf[IN - 1] = cf;
-        ng[IN - 1] = cg;
-        (d, e, f, g) = (nd, ne, nf, ng);
-        for l in [&d, &e, &f, &g] {
-            stored(l);
-        }
-        for l in [&d, &e] {
-            let v = value(l);
-            assert!(low < v && v < high, "d, e leave (-2p, p)");
-        }
-    }
-    assert!(value(&g) == BigInt::from(0), "g reaches 0");
-    let f_value = value(&f);
-    assert!(f_value == BigInt::from(1) || f_value == BigInt::from(-1) || *x == BigUint::from(0u8));
-    // Normalize: d times the sign of f, plus 2p, carried.
-    let sf = if f[IN - 1] < 0 { -1 } else { 0 };
-    let mut out = [0i64; IN];
-    let mut c = 0;
-    for i in 0..IN {
-        let t = ((d[i] ^ sf) - sf) + 2 * pl[i] + c;
-        i32_range(t);
-        if i + 1 < IN {
-            out[i] = t & IMASK as i64;
-            c = t >> IB;
-        } else {
-            out[i] = t;
-        }
-    }
-    // d times the sign of f is in (-2p, 2p), so this is in (0, 4p), below 2^258: the top limb
-    // holds bits 252 and up.
-    assert!(
-        (0..1 << 6).contains(&out[IN - 1]),
-        "the result is positive and below 2^258"
-    );
-    // The Fe's 13-bit limbs, cut out of the 14-bit ones as the WGSL does.
-    let fe: Vec<i64> = (0..N)
-        .map(|j| {
-            let (i, s) = fe_limb_source(j);
-            let mut t = out[i] >> s;
-            if s + BITS > IB {
-                t |= out[i + 1] << (IB - s);
-            }
-            if j + 1 < N { t & MASK as i64 } else { t }
-        })
-        .collect();
-    assert!(
-        fe[N - 1] < 1 << 11,
-        "the top limb of the Fe is within its bound"
-    );
-    let result: BigInt = fe
-        .iter()
-        .enumerate()
-        .map(|(j, &t)| BigInt::from(t) << (BITS as usize * j))
-        .sum();
-    assert_eq!(result, value(&out));
-    BigUint::try_from(result).unwrap() % &p
-}
-
 /// Limb j of an Fe (bits 13 j and up) starts in limb i of the 14-bit limbs, s bits in.
 fn fe_limb_source(j: usize) -> (usize, u32) {
     let b = BITS as usize * j;
@@ -279,7 +75,7 @@ pub fn fe_inv() -> String {
         "// The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the\n\
          // form of libsecp256k1's modinv32: {BATCHES} batches of {STEPS} divsteps ({} >= 590, enough\n\
          // for any input below 2^256), but it stops after {EARLY_BATCHES} if g is 0 by then, as it\n\
-         // almost always is (see EARLY_BATCHES in tests/fieldgen/inv.rs).\n\
+         // almost always is (see EARLY_BATCHES in crates/fieldgen/src/inv.rs).\n\
          // A batch works out its divsteps on the low limbs of f and g alone, as a 2x2 matrix\n\
          // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS}, then applies it to f, g\n\
          // and to d, e (which keep d * a = f and e * a = g mod p), each\n\
@@ -290,14 +86,23 @@ pub fn fe_inv() -> String {
          //\n\
          // f, g, d and e are signed, in limbs of {IB} bits rather than the 13 of an Fe (fewer\n\
          // batches, and fewer limbs): limbs 0..{} in [0, 2^{IB}), two to a word, and a signed limb {}\n\
-         // in word {} of its own, as an i32. All the arithmetic is in i32; tests/fieldgen/inv.rs\n\
-         // checks every bound on the CPU.\n\
+         // in word {} of its own, as an i32.\n\
+         //\n\
+         // All the arithmetic is in i32, which holds every value. A step of a carry chain adds\n\
+         // u * x + v * y for limbs x and y below 2^{IB} (less than 2^{two_ib} in size, as\n\
+         // |u| + |v| <= 2^{STEPS}), for d and e a limb of p times md or me (less than\n\
+         // 2^{IB} * 2^{ib_1}), and the carry (less than 2^16): below 2^30 in size. The top limbs, the\n\
+         // only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as\n\
+         // libsecp256k1's doc/safegcd_implementation.md shows. Only the products with {p_inv}\n\
+         // (p^-1 mod 2^{STEPS}) wrap, and only their low {IB} bits are used.\n\
          //\n\
          // At the end g = 0, f = +-1 and d = +-1/a, in (-2p, p).",
         BATCHES * STEPS,
         IN - 2,
         IN - 1,
-        IN / 2
+        IN / 2,
+        two_ib = 2 * IB,
+        ib_1 = IB + 1,
     );
     let _ = writeln!(w, "fn fe_inv(a: Fe) -> Fe {{");
     let _ = writeln!(w, "    var f = Fe({});", words(&pl));

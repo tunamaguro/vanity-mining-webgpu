@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::sync::LazyLock;
+
 use common::{SplitMix64, U256, be_bytes, check_with, hex};
 use vanity_core::matcher;
 use vanity_core::nip19::{self, ALPHABET, NPUB_PREFIX};
@@ -16,6 +18,16 @@ use vanity_core::shader;
 const KERNELS: &str = include_str!("shaders/pattern_test.wgsl");
 const CHECKSUM_KERNEL: &str = include_str!("shaders/checksum_test.wgsl");
 const NO_MATCH: u32 = u32::MAX;
+
+/// How far below the case's top word test_may_match's bit 2 range starts, which leaves the top
+/// word far from both ends of the range.
+const WIDE_BELOW: u32 = 150000;
+
+/// The width of test_may_match's bit 2 range: that of fe_beta_top_words's wider one.
+static WIDE_WIDTH: LazyLock<u32> = LazyLock::new(|| {
+    let plan = fieldgen::beta_top(&fieldgen::sub2_bounds(&fieldgen::limb_bounds()));
+    u32::try_from(plan.widths.into_iter().max().unwrap()).unwrap()
+});
 
 /// npub_checksum of every case agrees with the last 6 characters of its npub.
 #[test]
@@ -87,13 +99,16 @@ fn conditions() {
     }
 }
 
-/// may_match rules out nearly every key for prefixes long enough to fill the top word, also
-/// when every group has one and on ranges as wide as fe_beta_top_words's (the matching cases
-/// themselves are checked by every scenario).
+/// may_match lets a key through only when one of the ranges test_may_match gives it holds the
+/// top word of a group's prefix, for prefixes long enough to fill the top word: also when
+/// every group has one, when a group also has a condition the top word cannot tell, and on a
+/// range as wide as fe_beta_top_words's. (That it lets every matching key through is checked
+/// by every scenario.)
 #[test]
 fn may_match_rules_out() {
     let cases = cases();
-    let c = |i: usize| cases[i].1.as_str();
+    let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
+    let c = |i: usize| &cases[i].1[..];
     for groups in [
         vec![format!("prefix:{}", &c(0)[..7])],
         vec![
@@ -102,16 +117,38 @@ fn may_match_rules_out() {
         ],
     ] {
         let patterns = patterns(&groups);
-        let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
         let Some(got) = run(&xs, &patterns, "test_may_match") else {
             return;
         };
-        let passed = got.iter().filter(|&&bits| bits & 7 != 0).count();
-        assert!(
-            passed <= 4,
-            "may_match with {patterns} let {passed} cases through"
+        let passed: Vec<usize> = (0..xs.len()).filter(|&i| got[i] & 7 != 0).collect();
+        let tops: Vec<u32> = groups
+            .iter()
+            .map(|group| {
+                let prefix = group.split(',').find_map(|c| c.strip_prefix("prefix:"));
+                top_word_of(prefix.unwrap())
+            })
+            .collect();
+        // Only bit 2's range: it holds those of bits 0 and 1.
+        let reached: Vec<usize> = (0..xs.len())
+            .filter(|&i| {
+                let lo = xs[i][7].wrapping_sub(WIDE_BELOW);
+                tops.iter().any(|&top| top.wrapping_sub(lo) <= *WIDE_WIDTH)
+            })
+            .collect();
+        assert_eq!(
+            passed, reached,
+            "cases may_match with {patterns} lets through"
         );
     }
+}
+
+/// The top word of every x whose npub starts with `chars`, which must fix all 32 bits of it.
+fn top_word_of(chars: &str) -> u32 {
+    assert!(chars.len() >= 7);
+    let bits = chars.bytes().take(7).fold(0u64, |acc, c| {
+        (acc << 5) | ALPHABET.iter().position(|&a| a == c).unwrap() as u64
+    });
+    (bits >> 3) as u32
 }
 
 /// Several groups and several conditions per group.
@@ -202,10 +239,15 @@ fn run(xs: &[U256], patterns: &Patterns, entry_point: &str) -> Option<Vec<u32>> 
     } else {
         ""
     };
+    let wide_range = format!(
+        "const WIDE_BELOW = {WIDE_BELOW}u;\nconst WIDE_WIDTH = {}u;",
+        *WIDE_WIDTH
+    );
     let source = [
         shader::U256,
         shader::FIELD,
         &matcher,
+        &wide_range,
         KERNELS,
         checksum_kernel,
     ]

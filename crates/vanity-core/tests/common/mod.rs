@@ -64,117 +64,142 @@ pub fn run(
     output_words: usize,
     invocations: u32,
 ) -> Vec<u32> {
-    let Gpu { device, queue, .. } = gpu;
+    Kernel::new(gpu, source, entry_point, inputs.len()).run(inputs, output_words, invocations)
+}
 
-    let storage = |binding: usize, read_only| wgpu::BindGroupLayoutEntry {
-        binding: binding as u32,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    };
-    let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..inputs.len())
-        .map(|k| storage(k, true))
-        .chain([storage(inputs.len(), false)])
-        .collect();
-    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(entry_point),
-        entries: &layout_entries,
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(entry_point),
-        bind_group_layouts: &[Some(&bind_group_layout)],
-        immediate_size: 0,
-    });
+/// A compiled kernel, for running it on many inputs: like [`run`], with `inputs` read-only
+/// buffers at bindings 0 .. inputs and the output after them.
+pub struct Kernel<'a> {
+    gpu: &'a Gpu,
+    entry_point: String,
+    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
 
-    // Catch compile errors here: wgpu's default handler panics without saying what is wrong.
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(entry_point),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    if vanity_core::block_on(scope.pop()).is_some() {
-        let info = vanity_core::block_on(module.get_compilation_info());
-        panic!(
-            "{entry_point}: the WGSL does not compile\n{}",
-            describe_compilation(&info)
-        );
-    }
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(entry_point),
-        layout: Some(&pipeline_layout),
-        module: &module,
-        entry_point: Some(entry_point),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+impl<'a> Kernel<'a> {
+    pub fn new(gpu: &'a Gpu, source: &str, entry_point: &str, inputs: usize) -> Self {
+        let Gpu { device, .. } = gpu;
 
-    let input_buffers: Vec<wgpu::Buffer> = inputs
-        .iter()
-        .map(|words| {
-            assert!(!words.is_empty(), "empty buffers cannot be bound");
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("input"),
-                contents: &to_bytes(words),
-                usage: wgpu::BufferUsages::STORAGE,
-            })
-        })
-        .collect();
-    let size = (output_words * 4) as wgpu::BufferAddress;
-    let output = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("output"),
-        size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-
-    let entries: Vec<wgpu::BindGroupEntry> = input_buffers
-        .iter()
-        .chain([&output])
-        .enumerate()
-        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+        let storage = |binding: usize, read_only| wgpu::BindGroupLayoutEntry {
             binding: binding as u32,
-            resource: buffer.as_entire_binding(),
-        })
-        .collect();
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(entry_point),
-        layout: &bind_group_layout,
-        entries: &entries,
-    });
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..inputs)
+            .map(|k| storage(k, true))
+            .chain([storage(inputs, false)])
+            .collect();
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(entry_point),
+            entries: &layout_entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(entry_point),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
 
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(invocations.div_ceil(WORKGROUP_SIZE), 1, 1);
+        // Catch compile errors here: wgpu's default handler panics without saying what is wrong.
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(entry_point),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        if vanity_core::block_on(scope.pop()).is_some() {
+            let info = vanity_core::block_on(module.get_compilation_info());
+            panic!(
+                "{entry_point}: the WGSL does not compile\n{}",
+                describe_compilation(&info)
+            );
+        }
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry_point),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some(entry_point),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        Self {
+            gpu,
+            entry_point: entry_point.to_owned(),
+            bind_group_layout,
+            pipeline,
+        }
     }
-    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
-    queue.submit([encoder.finish()]);
 
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    readback
-        .slice(..)
-        .get_mapped_range()
-        .expect("readback buffer is mapped")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word))
-        .collect()
+    pub fn run(&self, inputs: &[&[u32]], output_words: usize, invocations: u32) -> Vec<u32> {
+        let Gpu { device, queue, .. } = self.gpu;
+        let input_buffers: Vec<wgpu::Buffer> = inputs
+            .iter()
+            .map(|words| {
+                assert!(!words.is_empty(), "empty buffers cannot be bound");
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("input"),
+                    contents: &to_bytes(words),
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            })
+            .collect();
+        let size = (output_words * 4) as wgpu::BufferAddress;
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("output"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let entries: Vec<wgpu::BindGroupEntry> = input_buffers
+            .iter()
+            .chain([&output])
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&self.entry_point),
+            layout: &self.bind_group_layout,
+            entries: &entries,
+        });
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(invocations.div_ceil(WORKGROUP_SIZE), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("readback buffer is mapped")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect()
+    }
 }
 
 /// Runs a kernel that reads `a` and `b` at bindings 0 and 1 and writes `words_per_case` words

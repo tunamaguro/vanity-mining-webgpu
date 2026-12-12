@@ -259,15 +259,32 @@ mod tests {
         );
     }
 
-    fn lines(error: &Error) -> Vec<u32> {
-        error.links().map(|link| link.location.line()).collect()
+    /// The `Debug` output with each location cut to its file and line. Not the column:
+    /// `column!()` gives the macro's own, not that of the call it would point at.
+    fn debug_to_the_line(error: &Error) -> String {
+        let debug = format!("{error:?}");
+        let lines: Vec<&str> = debug
+            .lines()
+            .map(|line| match line.rsplit_once(':') {
+                Some((rest, column)) if column.parse::<u32>().is_ok() => rest,
+                _ => line,
+            })
+            .collect();
+        lines.join("\n")
     }
 
     #[test]
     fn new_records_the_caller() {
         let error = Error::new(ErrorKind::AdapterNotFound);
-        assert_eq!(lines(&error), [line!() - 1]);
-        assert_eq!(error.0.location.file(), file!());
+        let line = line!() - 1;
+        assert_eq!(
+            debug_to_the_line(&error),
+            format!(
+                "no usable GPU adapter (AdapterNotFound)\n   \
+                 0: no usable GPU adapter, at {}:{line}",
+                file!()
+            )
+        );
     }
 
     #[test]
@@ -279,8 +296,15 @@ mod tests {
             Ok(())
         };
         let error = run().unwrap_err();
-        assert_eq!(lines(&error), [line]);
         assert_eq!(error.kind(), &ErrorKind::DeviceUnavailable);
+        assert_eq!(
+            debug_to_the_line(&error),
+            format!(
+                "could not open the GPU device (DeviceUnavailable)\n   \
+                 0: could not open the GPU device: foreign failure, at {}:{line}",
+                file!()
+            )
+        );
     }
 
     #[test]
@@ -294,20 +318,16 @@ mod tests {
         let line2 = line!() - 1;
 
         assert_eq!(error.kind(), &ErrorKind::AdapterNotFound);
-        assert_eq!(lines(&error), [line2, line1, line0]);
-
-        let debug = format!("{error:?}");
-        let expected = format!(
-            "no usable GPU adapter (AdapterNotFound)\n   \
-             0: could not open the GPU device: foreign failure, at {file}:{line0}:{col0}\n   \
-             1: opening, at {file}:{line1}:{col1}\n   \
-             2: no usable GPU adapter, at {file}:{line2}:{col2}",
-            file = file!(),
-            col0 = error.links().nth(2).unwrap().location.column(),
-            col1 = error.links().nth(1).unwrap().location.column(),
-            col2 = error.links().next().unwrap().location.column(),
+        assert_eq!(
+            debug_to_the_line(&error),
+            format!(
+                "no usable GPU adapter (AdapterNotFound)\n   \
+                 0: could not open the GPU device: foreign failure, at {file}:{line0}\n   \
+                 1: opening, at {file}:{line1}\n   \
+                 2: no usable GPU adapter, at {file}:{line2}",
+                file = file!(),
+            )
         );
-        assert_eq!(debug, expected);
     }
 
     #[test]

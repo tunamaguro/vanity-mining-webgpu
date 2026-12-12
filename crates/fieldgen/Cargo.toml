@@ -1,0 +1,9 @@
+[package]
+name = "fieldgen"
+description = "Generates vanity-core's field arithmetic in WGSL (src/shaders/field_limbs.wgsl)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+num-bigint.workspace = true

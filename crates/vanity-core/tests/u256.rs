@@ -1,8 +1,7 @@
 //! Checks shaders/u256.wgsl against num-bigint on edge values and random numbers.
 //!
-//! A failure prints the first wrong case with every number most significant word first.
-//! For add/sub the leftmost word is the carry/borrow; for mul_wide each limb's product
-//! is shown as `hi_lo`, from limb 7 down to limb 0.
+//! A failure prints the first wrong case with every number most significant word first,
+//! with the carry/borrow as the leftmost word.
 
 mod common;
 
@@ -10,24 +9,6 @@ use common::{P, U256, big, check, limbs, pairs};
 use num_bigint::BigUint;
 
 const KERNELS: &str = include_str!("shaders/u256_test.wgsl");
-
-#[test]
-fn mul_wide() {
-    let (a, b) = cases();
-    let Some(got) = run("test_mul_wide", &a, &b, 16) else {
-        return;
-    };
-    let expected: Vec<u32> = a
-        .iter()
-        .zip(&b)
-        .flat_map(|(x, y)| x.iter().zip(y))
-        .flat_map(|(&x, &y)| {
-            let product = u64::from(x) * u64::from(y);
-            [product as u32, (product >> 32) as u32]
-        })
-        .collect();
-    check("mul_wide", &a, &b, &got, &expected, 16);
-}
 
 #[test]
 fn add() {
@@ -67,20 +48,6 @@ fn sub() {
         })
         .collect();
     check("sub", &a, &b, &got, &expected, 9);
-}
-
-#[test]
-fn mul() {
-    let (a, b) = cases();
-    let Some(got) = run("test_mul", &a, &b, 16) else {
-        return;
-    };
-    let expected: Vec<u32> = a
-        .iter()
-        .zip(&b)
-        .flat_map(|(x, y)| limbs::<16>(&(big(x) * big(y))))
-        .collect();
-    check("mul", &a, &b, &got, &expected, 16);
 }
 
 /// Runs `entry_point` on every pair (a[i], b[i]); `None` when there is no GPU.

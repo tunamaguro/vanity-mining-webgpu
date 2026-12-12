@@ -86,10 +86,7 @@ var<private> has_lane: bool;
 // table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs.
 @group(0) @binding(4) var<storage, read> table: array<FePoint>;
 
-// Notes a Hit (see there) in `hits`.
 fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
-    // Other threads may be recording hits at the same moment. atomicAdd returns the count
-    // from before this thread's increment, so every hit gets its own slot.
     let slot = atomicAdd(&hits.count, 1u);
     if slot < arrayLength(&hits.items) {
         hits.items[slot] = Hit(lane, step, power, group);
@@ -119,7 +116,6 @@ fn search(
     }
     let lane = min(id.x, lanes - 1u);
 
-    // The centre.
     var p = fe_point(points[lane]);
     // prod[j], the 10 words of its Fe as 5 vec2. How this array is laid out matters to the
     // compilers. As one array of Fe, the UHD 770 under Vulkan ran 3% slower (and once got

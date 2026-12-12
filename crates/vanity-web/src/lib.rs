@@ -10,7 +10,7 @@
 //! ```js
 //! const gpu = await Gpu.open();
 //! const patterns = new Patterns(["prefix:zap,suffix:xyz", "contains:sats"]);
-//! const searcher = await Searcher.create(gpu, patterns, randomBytes(32), 65536, 32);
+//! const searcher = await Searcher.create(gpu, patterns, randomBytes(32), 65536, 64);
 //! const key = await searcher.advance(100); // a Key, or undefined
 //! searcher.restart(randomBytes(32));       // before looking for the next key
 //!

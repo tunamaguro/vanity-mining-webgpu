@@ -280,7 +280,6 @@ async function search() {
       const batch = tuner.record(steps, took / 1000);
       if (batch !== undefined) {
         const points = searcher.pointsPerRound;
-        // The old buffers go before the new ones are made.
         searcher.free();
         searcher = null;
         try {
