@@ -21,6 +21,11 @@
 //! under a mask, and stops at the first that differs. A contains needs the whole checksum:
 //! taking x four bits at a time, that is 64 lookups in a table of 64 × 16 words, which the
 //! kernel copies into workgroup memory once.
+//!
+//! `may_match`, the first comparisons of a contains and the filter of the check shaders join
+//! their tests with `|` and `&`, not `||` and `&&`: every key goes through them, and
+//! short-circuiting would make a branch of each operator, where `|` and `&` keep them
+//! straight-line.
 
 use core::fmt::Write as _;
 
@@ -431,7 +436,6 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
         }
         groups.push(format!("({})", tests.join(" & ")));
     }
-    // One expression without branches: `|` and `&` do not short-circuit.
     let _ = writeln!(w, "    return {};", groups.join("\n        | "));
     let _ = writeln!(w, "}}");
 }
@@ -455,7 +459,6 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
             let gate = contains_gate(many);
             // (None if some place is all checksum: the gate could not rule anything out.)
             if let Some(gate) = &gate {
-                // `|` does not short-circuit, so this is straight-line code.
                 let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
                 let _ = writeln!(w, "            if !({}) {{", parts.join(" | "));
                 let _ = writeln!(w, "                holds = false;");

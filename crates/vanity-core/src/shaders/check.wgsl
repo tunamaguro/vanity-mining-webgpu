@@ -10,7 +10,7 @@ fn check(x: Fe, lane: u32, step: u32) {
     // before that. fe_beta_top_words gives a range for those of BETA * x and BETA^2 * x without
     // the multiplication (20 multiply-adds instead of 300), so the other two x are only worked
     // out when a top word may match. Likewise suffix_fracs, from the low bits, for a suffix of 8
-    // or more characters. (`|` and `&` do not short-circuit, so this is straight-line code.)
+    // or more characters.
     let tops = fe_beta_top_words(x);
     let lows = suffix_fracs(x);
     let may = (may_match(fe_top_word(x), 1u) & may_match_low(lows.x, SUFFIX_FRAC_WIDTHS.x))

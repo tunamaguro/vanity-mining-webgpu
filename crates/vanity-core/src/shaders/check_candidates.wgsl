@@ -15,7 +15,6 @@ const CHECK_UNCARRIED_X = true;
 // BETA^m * x. (Recording the three apart, from three places in the code, made the UHD 770
 // lose most of the gain under Vulkan.)
 fn check(x: Fe, lane: u32, step: u32) {
-    // `|` does not short-circuit, so this is straight-line code.
     let tops = fe_beta_top_words(x);
     let may0 = may_match(fe_top_word(x), 1u);
     let may1 = may_match(tops.x, BETA_TOP_WIDTHS.x);
