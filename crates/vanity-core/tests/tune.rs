@@ -2,7 +2,7 @@
 //! fixed speed, and the caller's loop is the one the command line and the web page run.
 
 use vanity_core::search::DEFAULT_BATCH;
-use vanity_core::tune::{BatchTuner, MAX_TUNED_BATCH, Setup};
+use vanity_core::tune::{BatchTuner, MAX_TUNED_BATCH, MAX_TUNED_THREADS, Setup};
 
 const THREADS: u32 = 65536;
 /// The command line's and the web page's target dispatch time.
@@ -95,30 +95,30 @@ fn long() -> f64 {
     3600.0 * 30e9
 }
 
-/// Like an RTX 4080: faster up to a batch of 128, and much slower at 256.
+/// Like an RTX 4080: faster with each batch the tuner tries.
 fn rtx_batch(batch: u32) -> f64 {
     match batch {
         64 => 20.5e9,
         96 => 21.1e9,
         128 => 21.6e9,
-        _ => 13e9,
+        _ => unreachable!("the tuner does not try a batch of {batch}"),
     }
 }
 
-/// Like an RTX 4080: faster with more threads up to about a million.
+/// Like an RTX 4080 up to 262144 threads, and faster with every doubling beyond, so that only
+/// a limit stops the tuner.
 fn rtx_threads(threads: u32) -> f64 {
     match threads {
         65536 => 1.0,
         131072 => 1.04,
         262144 => 1.07,
         524288 => 1.09,
-        1048576 => 1.10,
-        _ => 1.09,
+        _ => 1.10,
     }
 }
 
 #[test]
-fn faster_with_larger_batches() {
+fn measures_each_batch_through_the_warm_up() {
     for clock in [steady, jump, ramp] {
         let device = Device {
             rate: rtx_batch,
@@ -127,13 +127,11 @@ fn faster_with_larger_batches() {
             max_batch: 1024,
         };
         let mut tuner = BatchTuner::new(THREADS, TARGET, long());
-        let (switches, settled) = run(&device, &mut tuner, 80.0);
-        assert_eq!(batches(&switches), [96, MAX_TUNED_BATCH]);
-        assert_eq!(tuner.batch(), 128);
+        let (_, settled) = run(&device, &mut tuner, 80.0);
         let settled = settled.expect("settles");
         assert!(settled < 40.0, "settled after {settled} s");
         let timed: Vec<Setup> = tuner.timed().iter().map(|&(setup, _)| setup).collect();
-        assert_eq!(batches(&timed), [64, 96, 128]);
+        assert_eq!(batches(&timed), [DEFAULT_BATCH, 96, MAX_TUNED_BATCH]);
         for &(Setup { batch, .. }, rate) in tuner.timed() {
             let expected = (device.rate)(batch);
             assert!(
@@ -178,20 +176,23 @@ fn back_to_the_default() {
 
 #[test]
 fn back_to_the_peak() {
-    let device = Device {
-        rate: |batch| match batch {
-            64 => 10e9,
-            96 => 12e9,
-            _ => 11e9,
-        },
-        scale: flat,
-        clock: steady,
-        max_batch: 1024,
-    };
-    let mut tuner = BatchTuner::new(THREADS, TARGET, long());
-    let (switches, _) = run(&device, &mut tuner, 20.0);
-    assert_eq!(batches(&switches), [96, 128, 96]);
-    assert_eq!(tuner.batch(), 96);
+    for clock in [steady, jump, ramp] {
+        let device = Device {
+            rate: |batch| match batch {
+                64 => 10e9,
+                96 => 12e9,
+                _ => 11e9,
+            },
+            scale: flat,
+            clock,
+            max_batch: 1024,
+        };
+        let mut tuner = BatchTuner::new(THREADS, TARGET, long());
+        let (switches, _) = run(&device, &mut tuner, 40.0);
+        assert_eq!(batches(&switches), [96, 128, 96]);
+        assert!(tuner.is_settled());
+        assert_eq!(tuner.batch(), 96);
+    }
 }
 
 #[test]
@@ -265,31 +266,25 @@ fn more_threads_on_a_large_gpu() {
             clock,
             max_batch: 1024,
         };
-        let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 1e15);
+        let mut tuner =
+            BatchTuner::new(THREADS, TARGET, long()).with_max_threads(MAX_TUNED_THREADS, 1e15);
         let (switches, settled) = run(&device, &mut tuner, 120.0);
-        let at = |threads, batch| Setup { threads, batch };
+        assert!(switches.iter().all(|s| s.threads <= MAX_TUNED_THREADS));
         assert_eq!(
-            switches,
-            [
-                at(THREADS, 96),
-                at(THREADS, 128),
-                at(131072, 128),
-                at(262144, 128),
-                at(524288, 128),
-                at(1048576, 128),
-                at(1 << 21, 128),
-                at(1048576, 128),
-            ]
+            tuner.setup(),
+            Setup {
+                threads: MAX_TUNED_THREADS,
+                batch: MAX_TUNED_BATCH
+            }
         );
-        assert_eq!(tuner.setup(), at(1048576, 128));
         let settled = settled.expect("settles");
-        assert!(settled < 80.0, "settled after {settled} s");
+        assert!(settled < 40.0, "settled after {settled} s");
     }
 }
 
 #[test]
 fn restarts_limit_the_threads() {
-    // Starting over with 524288 threads (about 0.5 s) would be more than 1% of the 35 s or so
+    // Starting over with 262144 threads (about 0.26 s) would be more than 1% of the 18 s or so
     // between keys found.
     let device = Device {
         rate: rtx_batch,
@@ -297,17 +292,19 @@ fn restarts_limit_the_threads() {
         clock: steady,
         max_batch: 1024,
     };
-    let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 8e11);
-    let (switches, _) = run(&device, &mut tuner, 80.0);
+    let mut tuner =
+        BatchTuner::new(THREADS, TARGET, long()).with_max_threads(MAX_TUNED_THREADS, 4e11);
+    let (switches, settled) = run(&device, &mut tuner, 80.0);
+    assert!(switches.iter().all(|s| s.threads <= 131072));
     assert_eq!(
-        switches.last(),
-        Some(&Setup {
-            threads: 262144,
-            batch: 128
-        })
+        tuner.setup(),
+        Setup {
+            threads: 131072,
+            batch: MAX_TUNED_BATCH
+        }
     );
-    assert!(tuner.is_settled());
-    assert_eq!(tuner.threads(), 262144);
+    let settled = settled.expect("settles");
+    assert!(settled < 40.0, "settled after {settled} s");
 }
 
 #[test]
@@ -319,7 +316,8 @@ fn small_gpus_keep_the_threads() {
         clock: jump,
         max_batch: 1024,
     };
-    let mut tuner = BatchTuner::new(THREADS, TARGET, long()).with_max_threads(1 << 21, 1e15);
+    let mut tuner =
+        BatchTuner::new(THREADS, TARGET, long()).with_max_threads(MAX_TUNED_THREADS, 1e15);
     let (switches, _) = run(&device, &mut tuner, 20.0);
     assert_eq!(batches(&switches), [96, DEFAULT_BATCH]);
     assert!(tuner.is_settled());
