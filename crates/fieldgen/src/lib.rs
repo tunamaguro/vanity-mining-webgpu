@@ -1029,7 +1029,7 @@ fn top_word(bounds: &[u64; N], limb: impl Fn(usize) -> String) -> String {
     terms.join(" + ")
 }
 
-/// The multiple of p that fe_sub2 adds before taking b and c away: every limb at least the sum
+/// The multiple of p that fe_sub2_raw adds before taking b and c away: every limb at least the sum
 /// of two limb bounds, so that no limb goes below zero.
 pub fn neg_sum_offset(bounds: &[u64; N]) -> [u64; N] {
     sub_offset(&std::array::from_fn(|k| 2 * bounds[k]))
@@ -1375,8 +1375,7 @@ fn fe_sub2(bounds: &[u64; N]) -> Generated {
             "// a - b - c without carrying. Only for top word estimates or fe_spread2.\n\
              fn fe_sub2_raw(a: Fe, b: Fe, c: Fe) -> Fe {{\n    return Fe({});\n}}\n\n\
              // Restore the usual limb bounds after fe_sub2_raw.\n\
-             fn fe_spread2(a: Fe) -> Fe {{\n{}}}\n\n\
-             fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {{\n    return fe_spread2(fe_sub2_raw(a, b, c));\n}}\n",
+             fn fe_spread2(a: Fe) -> Fe {{\n{}}}\n",
             words.join(",\n        "),
             b.out
         ),
@@ -1386,7 +1385,7 @@ fn fe_sub2(bounds: &[u64; N]) -> Generated {
 
 /// The limb bounds every generated function accepts and keeps to: the smallest bounds that
 /// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_sub, fe_mul_wide
-/// and fe_sub2.
+/// and fe_sub2_raw followed by fe_spread2.
 pub fn limb_bounds() -> [u64; N] {
     let mut bounds = fe_from_u256().out;
     loop {
@@ -1414,7 +1413,7 @@ pub fn output_path() -> PathBuf {
 /// The whole of `src/shaders/field_limbs.wgsl`.
 pub fn generate() -> String {
     let bounds = limb_bounds();
-    // The candidate matcher also estimates x before the carry in fe_sub2.
+    // The candidate matcher also estimates x from fe_sub2_raw, before fe_spread2.
     let top_bounds = sub2_bounds(&bounds);
     let mut out = String::from(HEADER);
     let _ = writeln!(out, "//\n// Limb bounds (limb 0 first):");

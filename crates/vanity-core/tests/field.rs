@@ -197,7 +197,8 @@ fn limbs_sub_wide_on_random() {
     limbs_on_random("sub_wide", |x, y, p| (x % p + p - y % p) % p);
 }
 
-/// fe_sub2(a, b, c), with c the a of the case at the other end of the list (see test_sub2).
+/// fe_spread2(fe_sub2_raw(a, b, c)), with c the a of the case at the other end of the list (see
+/// test_sub2).
 #[test]
 fn limbs_sub2_on_edges() {
     let bounds = fieldgen::limb_bounds();

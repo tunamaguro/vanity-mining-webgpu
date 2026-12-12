@@ -998,10 +998,6 @@ fn fe_spread2(a: Fe) -> Fe {
     return Fe(r0, r1, r2, r3, r4, r5, r6, r7, r8, r9);
 }
 
-fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {
-    return fe_spread2(fe_sub2_raw(a, b, c));
-}
-
 // The limbs of a (any 256-bit value).
 fn fe_from_u256(a: U256) -> Fe {
     let l0 = a[0] & 8191u;

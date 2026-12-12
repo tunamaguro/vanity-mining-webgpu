@@ -134,7 +134,7 @@ fn test_sub2(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= n {
         return;
     }
-    store_result(i, fe_to_u256(fe_sub2(a[i], b[i], a[n - 1u - i])));
+    store_result(i, fe_to_u256(fe_spread2(fe_sub2_raw(a[i], b[i], a[n - 1u - i]))));
 }
 
 @compute @workgroup_size(64)
