@@ -296,7 +296,7 @@ pub fn wgsl_candidates(patterns: &Patterns) -> String {
 }
 
 /// The numbers of x's low bits that `shaders/field_limbs.wgsl` has a `fe_suffix_fracs_<r>` for
-/// (tests/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
+/// (crates/fieldgen's SUFFIX_BITS): what an 8, 9 and 10 character suffix fixes of x.
 const SUFFIX_FRAC_BITS: [u32; 3] = [6, 11, 16];
 
 /// The low bits of x that the single-place conditions of `group` fix: how many of them, from

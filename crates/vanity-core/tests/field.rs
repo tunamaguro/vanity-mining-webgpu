@@ -2,13 +2,12 @@
 //!
 //! The `fe_*` tests give reduced field elements (edge values and random ones) as U256, turned
 //! into limbs and the result back into its canonical U256 on the GPU. The `limbs_*` tests give
-//! the limbs directly, anywhere within the bounds tests/fieldgen worked out (including all of
+//! the limbs directly, anywhere within the bounds crates/fieldgen worked out (including all of
 //! them at their bounds), which is what the field arithmetic sees in the middle of a
 //! computation. A failure prints the first wrong case most significant word first; `b` is
 //! unused by `fe_sqr` and `fe_inv`.
 
 mod common;
-mod fieldgen;
 
 use common::{P, SplitMix64, U256, big, check, check_with, hex, limbs, pairs};
 use fieldgen::{BITS, N, WORDS};
@@ -64,7 +63,7 @@ fn fe_inv() {
 }
 
 /// The safegcd steps of the generated fe_inv, run on the CPU with every bound the WGSL relies
-/// on asserted (tests/fieldgen/inv.rs), give x^(p - 2).
+/// on asserted (crates/fieldgen/src/inv.rs), give x^(p - 2).
 #[test]
 fn inv_steps() {
     let p = big(&P);
@@ -602,7 +601,7 @@ fn field_edges() -> Vec<U256> {
         pow2(247),
         pow2(256) - pow2(247),
         // Two of the few inputs whose inverse needs more than the 532 divsteps after which
-        // fe_inv stops if it can (533 and 534; see EARLY_BATCHES in tests/fieldgen/inv.rs).
+        // fe_inv stops if it can (533 and 534; see EARLY_BATCHES in crates/fieldgen/src/inv.rs).
         BigUint::parse_bytes(
             b"10235d2803d75e0cd8a1ca65aaa6f3b0abb089bdb2975257d8d33d48940a0933",
             16,

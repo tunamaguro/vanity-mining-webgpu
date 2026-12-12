@@ -321,6 +321,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fieldgen"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1208,6 +1215,7 @@ dependencies = [
 name = "vanity-core"
 version = "0.1.0"
 dependencies = [
+ "fieldgen",
  "k256",
  "num-bigint",
  "wgpu",

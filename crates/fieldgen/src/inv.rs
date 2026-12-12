@@ -279,7 +279,7 @@ pub fn fe_inv() -> String {
         "// The inverse of a mod p (fe_inv(0) = 0), by safegcd (Bernstein and Yang), in the\n\
          // form of libsecp256k1's modinv32: {BATCHES} batches of {STEPS} divsteps ({} >= 590, enough\n\
          // for any input below 2^256), but it stops after {EARLY_BATCHES} if g is 0 by then, as it\n\
-         // almost always is (see EARLY_BATCHES in tests/fieldgen/inv.rs).\n\
+         // almost always is (see EARLY_BATCHES in crates/fieldgen/src/inv.rs).\n\
          // A batch works out its divsteps on the low limbs of f and g alone, as a 2x2 matrix\n\
          // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS}, then applies it to f, g\n\
          // and to d, e (which keep d * a = f and e * a = g mod p), each\n\
@@ -290,7 +290,7 @@ pub fn fe_inv() -> String {
          //\n\
          // f, g, d and e are signed, in limbs of {IB} bits rather than the 13 of an Fe (fewer\n\
          // batches, and fewer limbs): limbs 0..{} in [0, 2^{IB}), two to a word, and a signed limb {}\n\
-         // in word {} of its own, as an i32. All the arithmetic is in i32; tests/fieldgen/inv.rs\n\
+         // in word {} of its own, as an i32. All the arithmetic is in i32; crates/fieldgen/src/inv.rs\n\
          // checks every bound on the CPU.\n\
          //\n\
          // At the end g = 0, f = +-1 and d = +-1/a, in (-2p, p).",
