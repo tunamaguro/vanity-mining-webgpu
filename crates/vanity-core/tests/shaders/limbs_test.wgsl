@@ -87,14 +87,14 @@ fn test_suffix_fracs(@builtin(global_invocation_id) id: vec3<u32>) {
     store_result(i, U256(f6.x, f6.y, f6.z, f11.x, f11.y, f11.z, f16.x, f16.y));
 }
 
-// out[i * 8] is fe_top_word, out[i * 8 + 1] the top word of fe_to_u256 (the rest is 0).
+// out[i * 8] is fe_top_word (the rest is 0).
 @compute @workgroup_size(64)
 fn test_top_word(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&a) {
         return;
     }
-    store_result(i, U256(fe_top_word(a[i]), fe_to_u256(a[i])[7], 0u, 0u, 0u, 0u, 0u, 0u));
+    store_result(i, U256(fe_top_word(a[i]), 0u, 0u, 0u, 0u, 0u, 0u, 0u));
 }
 
 fn store_result(i: u32, value: U256) {

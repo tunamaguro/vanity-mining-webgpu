@@ -60,9 +60,9 @@ const HEADER: &str = "\
 // The limbs are kept loose between operations: an Fe is any limbs within the bounds below
 // whose value is congruent to the element mod p, not necessarily below p, and limbs may be a
 // little over 13 bits (never 16). Only fe_to_u256 makes the canonical value (below p, in 32-bit words),
-// for the pattern matcher and for the points the CPU reads back. Every function here takes
-// limbs within the bounds and returns limbs within them; the generator checks that no value
-// on the way can reach 2^32.
+// for the pattern matcher and for the points the CPU reads back. Wider results have restricted
+// uses: fe_add_wide and fe_sub_wide feed fe_mul_wide, and fe_sub2_raw feeds only fe_spread2
+// or the three top word estimates. The generator checks the bounds for each use.
 //
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
@@ -1167,6 +1167,20 @@ impl BetaTop {
     }
 }
 
+/// The same dot product as BetaTop::estimate, with no need to extract the low halves.
+/// For a packed word w = l + 2^16 h, use w F + h (G - 2^16 F) = l F + h G mod 2^32.
+/// This transformation applies only to the wrapping sum, before any right shifts.
+fn beta_dot(fractions: &[u64; N]) -> String {
+    let mut terms = Vec::with_capacity(N);
+    for i in 0..WORDS {
+        let f = fractions[2 * i] as u32;
+        let g = (fractions[2 * i + 1] as u32).wrapping_sub(f << 16);
+        terms.push(format!("a[{i}] * {f:#x}u"));
+        terms.push(format!("a{} * {g:#x}u", 2 * i + 1));
+    }
+    terms.join(" + ")
+}
+
 /// fe_top_word of BETA * a and BETA^2 * a, without the multiplication, as the start of a range
 /// of top words that holds it.
 ///
@@ -1183,16 +1197,16 @@ impl BetaTop {
 /// -(A + S) is above 2^32 times the fraction by less than E + L, and the top word is in
 /// -(A + S) - ceil(E) - L - 1 ..= -(A + S).
 ///
-/// That is 20 multiply-adds, where fe_mul has 300. The ranges are wide (E is about 2^16 of the
+/// That is 20 multiply-adds, where fe_mul has 300. The ranges are wide (E is about 2^18 of the
 /// 2^32 top words), which still rules out nearly everything for a long prefix.
 fn fe_beta_top_words(bounds: &[u64; N]) -> String {
     let plan = beta_top(bounds);
     let mut b = Body::default();
-    let a = param(&mut b, "a", bounds);
-    let terms: Vec<String> = (0..N)
-        .map(|k| format!("{} * {:#x}u", a[k].e, plan.fractions[k]))
-        .collect();
-    let _ = writeln!(b.out, "    let s = {};", terms.join(" + "));
+    for i in 0..WORDS {
+        let _ = writeln!(b.out, "    let a{} = a[{i}] >> 16u;", 2 * i + 1);
+    }
+    let _ = writeln!(b.out, "    let a18 = a[9] & 0xffffu;");
+    let _ = writeln!(b.out, "    let s = {};", beta_dot(&plan.fractions));
     let _ = writeln!(
         b.out,
         "    let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);"
@@ -1219,11 +1233,8 @@ fn fe_beta_top_words(bounds: &[u64; N]) -> String {
 fn fe_beta_top_words_fine(bounds: &[u64; N]) -> String {
     let plan = beta_top(bounds);
     let mut b = Body::default();
-    let a = param(&mut b, "a", bounds);
-    let terms: Vec<String> = (0..N)
-        .map(|k| format!("{} * {:#x}u", a[k].e, plan.fractions[k]))
-        .collect();
-    let _ = writeln!(b.out, "    let s0 = {};", terms.join(" + "));
+    param(&mut b, "a", bounds);
+    let _ = writeln!(b.out, "    let s0 = {};", beta_dot(&plan.fractions));
     let terms: Vec<String> = (0..N)
         .map(|k| format!("((a{k} * {:#x}u) >> 16u)", plan.fine[k]))
         .collect();
@@ -1394,7 +1405,17 @@ fn fe_mul_wide(bounds: &[u64; N]) -> Generated {
     }
 }
 
-/// a - b - c in one carry.
+/// fe_sub2_raw adds d (a multiple of p) before subtracting b and c. Each half of
+/// a packed word stays nonnegative even if both subtrahends are at the bound.
+pub fn sub2_bounds(bounds: &[u64; N]) -> [u64; N] {
+    let d = neg_sum_offset(bounds);
+    std::array::from_fn(|k| {
+        assert!(d[k] >= 2 * bounds[k] && bounds[k] + d[k] <= 0xffff);
+        bounds[k] + d[k]
+    })
+}
+
+/// Split the subtraction from the carry so candidate checks can skip the latter.
 fn fe_sub2(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let d = neg_sum_offset(bounds);
@@ -1402,12 +1423,16 @@ fn fe_sub2(bounds: &[u64; N]) -> Generated {
     let words: Vec<String> = (0..WORDS)
         .map(|w| format!("a[{w}] + {} - b[{w}] - c[{w}]", offsets[w]))
         .collect();
-    let max: [u64; N] = std::array::from_fn(|k| bounds[k] + d[k]);
-    let out = spread_words(&mut b, &words, &max);
+    let packed: Vec<_> = (0..WORDS).map(|i| format!("a[{i}]")).collect();
+    let out = spread_words(&mut b, &packed, &sub2_bounds(bounds));
     Generated {
         wgsl: format!(
-            "// (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.\n\
-             fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {{\n{}}}\n",
+            "// a - b - c without carrying. Only for top word estimates or fe_spread2.\n\
+             fn fe_sub2_raw(a: Fe, b: Fe, c: Fe) -> Fe {{\n    return Fe({});\n}}\n\n\
+             // Restore the usual limb bounds after fe_sub2_raw.\n\
+             fn fe_spread2(a: Fe) -> Fe {{\n{}}}\n\n\
+             fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {{\n    return fe_spread2(fe_sub2_raw(a, b, c));\n}}\n",
+            words.join(",\n        "),
             b.out
         ),
         out,
@@ -1440,6 +1465,8 @@ pub fn limb_bounds() -> [u64; N] {
 /// The whole of `src/shaders/field_limbs.wgsl`.
 pub fn generate() -> String {
     let bounds = limb_bounds();
+    // The candidate matcher also estimates x before the carry in fe_sub2.
+    let top_bounds = sub2_bounds(&bounds);
     let mut out = String::from(HEADER);
     let _ = writeln!(out, "//\n// Limb bounds (limb 0 first):");
     for chunk in bounds.chunks(10) {
@@ -1460,9 +1487,9 @@ pub fn generate() -> String {
         fe_from_u256().wgsl,
         fe_to_u256(&bounds),
         fe_beta_to_u256(&bounds),
-        fe_top_word(&bounds),
-        fe_beta_top_words(&bounds),
-        fe_beta_top_words_fine(&bounds),
+        fe_top_word(&top_bounds),
+        fe_beta_top_words(&top_bounds),
+        fe_beta_top_words_fine(&top_bounds),
     ];
     parts.extend(SUFFIX_BITS.map(|r| fe_suffix_fracs(&bounds, r)));
     parts.push(inv::fe_inv());

@@ -59,6 +59,44 @@ fn hits() {
     }
 }
 
+fn npub_at(lane: u32, step: u64, power: u32) -> String {
+    let base = &bases()[0];
+    let key = (0..power).fold(lane_key(base, lane, step), |key, _| {
+        key * lambda() % order()
+    });
+    nip19::npub(&x_bytes(&key))
+}
+
+/// The full GPU matcher (check.wgsl) reports rare matches under all three powers: a contains
+/// across word boundaries, and matches on both sides of a dispatch boundary, the later one in
+/// the partial workgroup.
+#[test]
+fn gpu_matcher_reports_every_power_across_boundaries() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let batch = 5;
+    let keys_per_round = u64::from(2 * batch - 1);
+    let last_step_of_first_dispatch = keys_per_round - 1;
+    let first_step_of_second_dispatch = keys_per_round;
+    let last_lane_of_first_workgroup = common::WORKGROUP_SIZE - 1;
+    let last_lane = THREADS - 1;
+
+    let first = npub_at(0, 0, 0);
+    let before = npub_at(last_lane_of_first_workgroup, last_step_of_first_dispatch, 1);
+    let after = npub_at(last_lane, first_step_of_second_dispatch, 2);
+    let across_32_bit_words = nip19::NPUB_PREFIX.len() + 5..nip19::NPUB_PREFIX.len() + 13;
+    let contains = format!("contains:{}", &first[across_32_bit_words]);
+    let suffix = format!("suffix:{}", &before[before.len() - 6..]);
+    let tail = format!("contains:{}", &after[after.len() - 8..]);
+    let groups = [&contains[..], &suffix, &tail];
+
+    let patterns = patterns(&groups);
+    assert!(!vanity_core::matcher::reports_candidates(&patterns));
+    assert!(!vanity_core::matcher::queues_checks(&patterns));
+    check_hits(gpu, &groups, batch, [1, 1], groups.len());
+}
+
 /// Suffixes of 8 or more characters: the kernel rules keys out from x's low bits before the
 /// multiplication by BETA (fe_suffix_fracs). Taken from keys in the range, so that they match.
 #[test]
@@ -66,14 +104,7 @@ fn long_suffixes() {
     let Some(gpu) = common::gpu() else {
         return;
     };
-    let base = &bases()[0];
-    let npub = |lane: u32, step: u64, power: u32| {
-        let key = (0..power).fold(lane_key(base, lane, step), |key, _| {
-            key * lambda() % order()
-        });
-        nip19::npub(&x_bytes(&key))
-    };
-    let (a, b, c) = (npub(3, 2, 0), npub(57, 4, 1), npub(99, 7, 2));
+    let (a, b, c) = (npub_at(3, 2, 0), npub_at(57, 4, 1), npub_at(99, 7, 2));
     let tail = |npub: &str, chars: usize| format!("suffix:{}", &npub[npub.len() - chars..]);
     for (groups, bits) in [
         (vec![tail(&a, 9)], 11),

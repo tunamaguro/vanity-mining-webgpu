@@ -1,6 +1,10 @@
 // The full check of search.wgsl: matches the keys at x, BETA * x and BETA^2 * x = -x - BETA * x
 // against the patterns on the GPU and records the ones that match. Needs search.wgsl and the
 // matcher from matcher::wgsl.
+
+// suffix_fracs, fe_to_u256 and fe_beta_to_u256 need the usual limb bounds, so x is carried.
+const CHECK_UNCARRIED_X = false;
+
 fn check(x: Fe, lane: u32, step: u32) {
     // Making an x canonical takes a full carry, and most keys are ruled out from the top words
     // before that. fe_beta_top_words gives a range for those of BETA * x and BETA^2 * x without

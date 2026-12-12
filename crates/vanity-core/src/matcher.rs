@@ -450,24 +450,14 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
             write_checksum_bits(w, "            ", &checksum);
         }
         many => {
-            // First one comparison per place, the one on x with the most bits: about a third of
-            // the work of all of them. Every place then compares at least half its bits, and
-            // for a text of 9 characters only about one x in 2^20 gets past, so the full
-            // comparisons below almost never run.
-            let gate: Option<Vec<String>> = many
-                .iter()
-                .map(|place| {
-                    place
-                        .iter()
-                        .filter(|compare| compare.word < X_WORDS)
-                        .max_by_key(|compare| compare.mask.count_ones())
-                        .map(|&compare| format!("({})", all(&[compare])))
-                })
-                .collect();
+            // First rule out as many places as possible using x alone. Only the full
+            // comparisons below decide whether a place matches.
+            let gate = contains_gate(many);
             // (None if some place is all checksum: the gate could not rule anything out.)
             if let Some(gate) = &gate {
                 // `|` does not short-circuit, so this is straight-line code.
-                let _ = writeln!(w, "            if !({}) {{", gate.join(" | "));
+                let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
+                let _ = writeln!(w, "            if !({}) {{", parts.join(" | "));
                 let _ = writeln!(w, "                holds = false;");
                 let _ = writeln!(w, "            }}");
                 let _ = writeln!(w, "            if holds {{");
@@ -491,6 +481,36 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
         }
     }
     let _ = writeln!(w, "        }}");
+}
+
+/// The fewest bits a test that [`contains_gate`] merges from two keeps. About one x in 2^bits
+/// gets through such a test, and a warp waits for all of its threads (32 on the RTX 4080) to
+/// run the full comparisons when one gets through, so too few would make them common.
+const MIN_GATE_BITS: u32 = 18;
+
+/// Pick the most selective comparison on x for each place. Nearby places can share one
+/// test on the same word, particularly for repeating text: keep only bits that both masks
+/// require and on which both values agree. Either original match implies the shared test.
+fn contains_gate(places: &[Vec<Compare>]) -> Option<Vec<Compare>> {
+    let mut gate: Vec<Compare> = Vec::new();
+    for place in places {
+        let &c = place
+            .iter()
+            .filter(|c| c.word < X_WORDS)
+            .max_by_key(|c| c.mask.count_ones())?;
+        if let Some(last) = gate.last_mut()
+            && last.word == c.word
+        {
+            let common = last.mask & c.mask & !(last.value ^ c.value);
+            if common.count_ones() >= MIN_GATE_BITS {
+                last.mask = common;
+                last.value &= common;
+                continue;
+            }
+        }
+        gate.push(c);
+    }
+    Some(gate)
 }
 
 /// The comparisons on x alone, then those that need the checksum.
@@ -878,6 +898,54 @@ mod tests {
         assert!(!queues(&["contains:zzzzzzzz"]));
         assert!(!queues(&["prefix:zzzzzzzz", "contains:zzzz"]));
         assert!(!queues(&["suffix:zzszzzzzz", "prefix:zzzzzzzz"]));
+    }
+
+    /// Texts for the tests of [`contains_gate`]: repeating ones, which share many bits between
+    /// places, and one that does not repeat.
+    const GATE_TEXTS: [&str; 5] = ["zzzzzzzz", "qqqqqqqq", "qpqpqpqp", "qqqqqqqp", "qjxp0a7vz"];
+
+    #[test]
+    fn contains_gate_covers_every_possible_place() {
+        for text in GATE_TEXTS {
+            let positions = places(&Condition::new(Kind::Contains, text).unwrap());
+            let gate = contains_gate(&positions).unwrap();
+            // For each position, at least one gate test must follow from the bits fixed
+            // by that position, for every possible choice of the remaining bits.
+            for position in positions {
+                assert!(gate.iter().any(|test| position.iter().any(|c| {
+                    test.word == c.word
+                        && test.mask & c.mask == test.mask
+                        && test.mask & c.value == test.value
+                })));
+            }
+        }
+        let short = Condition::new(Kind::Contains, "qq").unwrap();
+        assert!(contains_gate(&places(&short)).is_none());
+    }
+
+    #[test]
+    fn contains_gate_merges_repeated_text() {
+        let positions = places(&Condition::new(Kind::Contains, "zzzzzzzz").unwrap());
+        let gate = contains_gate(&positions).unwrap();
+        assert!(gate.len() < positions.len() / 2);
+    }
+
+    #[test]
+    fn contains_gate_keeps_min_gate_bits_when_merging() {
+        let mut merged = 0;
+        for text in GATE_TEXTS {
+            let positions = places(&Condition::new(Kind::Contains, text).unwrap());
+            for test in contains_gate(&positions).unwrap() {
+                if positions.iter().flatten().all(|&c| c != test) {
+                    merged += 1;
+                    assert!(
+                        test.mask.count_ones() >= MIN_GATE_BITS,
+                        "{text}: {test:?} keeps too few bits"
+                    );
+                }
+            }
+        }
+        assert!(merged > 0, "the texts should give merged tests");
     }
 
     #[test]

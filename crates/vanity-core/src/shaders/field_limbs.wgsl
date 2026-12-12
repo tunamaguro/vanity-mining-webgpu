@@ -18,9 +18,9 @@
 // The limbs are kept loose between operations: an Fe is any limbs within the bounds below
 // whose value is congruent to the element mod p, not necessarily below p, and limbs may be a
 // little over 13 bits (never 16). Only fe_to_u256 makes the canonical value (below p, in 32-bit words),
-// for the pattern matcher and for the points the CPU reads back. Every function here takes
-// limbs within the bounds and returns limbs within them; the generator checks that no value
-// on the way can reach 2^32.
+// for the pattern matcher and for the points the CPU reads back. Wider results have restricted
+// uses: fe_add_wide and fe_sub_wide feed fe_mul_wide, and fe_sub2_raw feeds only fe_spread2
+// or the three top word estimates. The generator checks the bounds for each use.
 //
 // fe_mul and fe_sqr carry the columns into 13-bit limbs and reduce mod p with
 // 2^260 = 2^4 * 2^256 = 2^4 * (2^32 + 977) = 2^36 + 15632 (mod p): what is above 2^260 is
@@ -985,18 +985,32 @@ fn fe_mul_wide(a: Fe, b: Fe) -> Fe {
     return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh13 << 16u), vh14 | (vh15 << 16u), vh16 | (vh17 << 16u), vh18 | (vh19 << 16u));
 }
 
-// (a - b - c) mod p, like fe_sub(fe_sub(a, b), c) with one carry.
-fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {
-    let w0 = a[0] + 0x5ffa420fu - b[0] - c[0];
-    let w1 = a[1] + 0x5ffc77bdu - b[1] - c[1];
-    let w2 = a[2] + 0x5ffd5ffdu - b[2] - c[2];
-    let w3 = a[3] + 0x5ffd5ffdu - b[3] - c[3];
-    let w4 = a[4] + 0x5ffd5ffdu - b[4] - c[4];
-    let w5 = a[5] + 0x5ffd5ffdu - b[5] - c[5];
-    let w6 = a[6] + 0x5ffd5ffdu - b[6] - c[6];
-    let w7 = a[7] + 0x5ffd5ffdu - b[7] - c[7];
-    let w8 = a[8] + 0x5ffd5ffdu - b[8] - c[8];
-    let w9 = a[9] + 0x41fd5ffdu - b[9] - c[9];
+// a - b - c without carrying. Only for top word estimates or fe_spread2.
+fn fe_sub2_raw(a: Fe, b: Fe, c: Fe) -> Fe {
+    return Fe(a[0] + 0x5ffa420fu - b[0] - c[0],
+        a[1] + 0x5ffc77bdu - b[1] - c[1],
+        a[2] + 0x5ffd5ffdu - b[2] - c[2],
+        a[3] + 0x5ffd5ffdu - b[3] - c[3],
+        a[4] + 0x5ffd5ffdu - b[4] - c[4],
+        a[5] + 0x5ffd5ffdu - b[5] - c[5],
+        a[6] + 0x5ffd5ffdu - b[6] - c[6],
+        a[7] + 0x5ffd5ffdu - b[7] - c[7],
+        a[8] + 0x5ffd5ffdu - b[8] - c[8],
+        a[9] + 0x41fd5ffdu - b[9] - c[9]);
+}
+
+// Restore the usual limb bounds after fe_sub2_raw.
+fn fe_spread2(a: Fe) -> Fe {
+    let w0 = a[0];
+    let w1 = a[1];
+    let w2 = a[2];
+    let w3 = a[3];
+    let w4 = a[4];
+    let w5 = a[5];
+    let w6 = a[6];
+    let w7 = a[7];
+    let w8 = a[8];
+    let w9 = a[9];
     let top = w9 >> 29u;
     let t = (w0 & 8191u) + top * 15632u;
     let r0 = (t & 8191u) + (w0 & 0x1fff0000u) + ((w0 & 0xe000u) << 3u) + ((t >> 13u) << 16u);
@@ -1010,6 +1024,10 @@ fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {
     let r8 = (w8 & 0x1fff1fffu) + ((w8 & 0xe000u) << 3u) + (w7 >> 29u);
     let r9 = (w9 & 0x1fff1fffu) + ((w9 & 0xe000u) << 3u) + (w8 >> 29u);
     return Fe(r0, r1, r2, r3, r4, r5, r6, r7, r8, r9);
+}
+
+fn fe_sub2(a: Fe, b: Fe, c: Fe) -> Fe {
+    return fe_spread2(fe_sub2_raw(a, b, c));
 }
 
 // The limbs of a (any 256-bit value).
@@ -1202,35 +1220,26 @@ fn fe_top_word(a: Fe) -> u32 {
 // The top words of BETA * a and BETA^2 * a: each in lo ..= lo + BETA_TOP_WIDTHS (mod 2^32),
 // for the lo returned, without the multiplication: from frac(BETA * a / p) to 32 bits, as
 // the sum of a's limbs times frac(BETA * 2^(13k) / p), and from a / p.
-const BETA_TOP_WIDTHS = vec2<u32>(63826u, 63830u);
+const BETA_TOP_WIDTHS = vec2<u32>(248707u, 248711u);
 fn fe_beta_top_words(a: Fe) -> vec2<u32> {
-    let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
-    let a2 = a[1] & 0xffffu;
     let a3 = a[1] >> 16u;
-    let a4 = a[2] & 0xffffu;
     let a5 = a[2] >> 16u;
-    let a6 = a[3] & 0xffffu;
     let a7 = a[3] >> 16u;
-    let a8 = a[4] & 0xffffu;
     let a9 = a[4] >> 16u;
-    let a10 = a[5] & 0xffffu;
     let a11 = a[5] >> 16u;
-    let a12 = a[6] & 0xffffu;
     let a13 = a[6] >> 16u;
-    let a14 = a[7] & 0xffffu;
     let a15 = a[7] >> 16u;
-    let a16 = a[8] & 0xffffu;
     let a17 = a[8] >> 16u;
-    let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    let s = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
+    let a18 = a[9] & 0xffffu;
+    let s = a[0] * 0x7ae96a2bu + a1 * 0xc31a6cafu + a[1] * 0xad95f01cu + a3 * 0xcde78837u + a[2] * 0x7106e644u + a5 * 0xf6848f3du + a[3] * 0x11e7ab0du + a7 * 0x4a54a1a7u + a[4] * 0x3434e99cu + a9 * 0xb3979e09u + a[5] * 0x73c125d4u + a11 * 0xfee6897au + a[6] * 0x512f5899u + a13 * 0x927a2b82u + a[7] * 0x65704e5bu + a15 * 0xbb706147u + a[8] * 0x6c28ec7eu + a17 * 0x3111cdbdu + a[9] * 0xf9b7b9e9u + a19 * 0x3d54251bu;
     let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);
-    return vec2<u32>(s - 1u, ~(top + s) - 63829u);
+    return vec2<u32>(s - 1u, ~(top + s) - 248710u);
 }
 
 // fe_beta_top_words to 48 bits of each fraction: ranges lo ..= lo + BETA_TOP_FINE_WIDTHS.
-const BETA_TOP_FINE_WIDTHS = vec2<u32>(22u, 26u);
+const BETA_TOP_FINE_WIDTHS = vec2<u32>(25u, 29u);
 fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {
     let a0 = a[0] & 0xffffu;
     let a1 = a[0] >> 16u;
@@ -1252,10 +1261,10 @@ fn fe_beta_top_words_fine(a: Fe) -> vec2<u32> {
     let a17 = a[8] >> 16u;
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
-    let s0 = a0 * 0x7ae96a2bu + a1 * 0x2d456cafu + a2 * 0xad95f01cu + a3 * 0xbe038837u + a4 * 0x7106e644u + a5 * 0xdcc88f3du + a6 * 0x11e7ab0du + a7 * 0xf561a1a7u + a8 * 0x3434e99cu + a9 * 0x9d339e09u + a10 * 0x73c125d4u + a11 * 0x24ba897au + a12 * 0x512f5899u + a13 * 0xeb132b82u + a14 * 0x65704e5bu + a15 * 0x9cb6147u + a16 * 0x6c28ec7eu + a17 * 0x1d8fcdbdu + a18 * 0xf9b7b9e9u + a19 * 0xf73d251bu;
+    let s0 = a[0] * 0x7ae96a2bu + a1 * 0xc31a6cafu + a[1] * 0xad95f01cu + a3 * 0xcde78837u + a[2] * 0x7106e644u + a5 * 0xf6848f3du + a[3] * 0x11e7ab0du + a7 * 0x4a54a1a7u + a[4] * 0x3434e99cu + a9 * 0xb3979e09u + a[5] * 0x73c125d4u + a11 * 0xfee6897au + a[6] * 0x512f5899u + a13 * 0x927a2b82u + a[7] * 0x65704e5bu + a15 * 0xbb706147u + a[8] * 0x6c28ec7eu + a17 * 0x3111cdbdu + a[9] * 0xf9b7b9e9u + a19 * 0x3d54251bu;
     let s = s0 + ((a0 * 0x657cu) >> 16u) + ((a1 * 0x80e2u) >> 16u) + ((a2 * 0x41b9u) >> 16u) + ((a3 * 0x3223u) >> 16u) + ((a4 * 0x79eau) >> 16u) + ((a5 * 0x5868u) >> 16u) + ((a6 * 0xd3au) >> 16u) + ((a7 * 0x4ce7u) >> 16u) + ((a8 * 0xf049u) >> 16u) + ((a9 * 0x2ea2u) >> 16u) + ((a10 * 0x4bd6u) >> 16u) + ((a11 * 0xc4cau) >> 16u) + ((a12 * 0x5c13u) >> 16u) + ((a13 * 0x72d8u) >> 16u) + ((a14 * 0xa3bu) >> 16u) + ((a15 * 0x63f3u) >> 16u) + ((a16 * 0x6deeu) >> 16u) + ((a17 * 0xcf49u) >> 16u) + ((a18 * 0x28dau) >> 16u) + ((a19 * 0x575eu) >> 16u);
     let top = (a17 >> 3u) + (a18 << 10u) + (a19 << 23u);
-    return vec2<u32>(s - 1u, ~(top + s) - 25u);
+    return vec2<u32>(s - 1u, ~(top + s) - 28u);
 }
 
 // For BETA^m * a made canonical, y: floor(2^32 frac(2^-6 y / p)), whose top 6 bits
