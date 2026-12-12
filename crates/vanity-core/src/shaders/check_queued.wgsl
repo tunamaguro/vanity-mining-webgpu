@@ -62,8 +62,8 @@ fn flush_checks(local_index: u32, now: bool) {
         let lane = queue_where[i].x;
         let step = queue_where[i].y;
         // As in check.wgsl.
-        let u0 = fe_to_u256(x);
         let u1 = fe_beta_to_u256(x);
+        let u0 = fe_to_u256(x);
         let u2 = u256_neg_sum(u0, u1);
         for (var power = 0u; power < 3u; power++) {
             var u = u0;

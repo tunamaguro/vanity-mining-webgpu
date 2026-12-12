@@ -24,9 +24,11 @@ fn check(x: Fe, lane: u32, step: u32) {
     // and BETA^2 * x = -x - BETA * x is worked out from those. (Written as a loop over the
     // three, with fe_to_u256 only once, the kernel ran 10% slower on both GPUs, also for a
     // prefix, which almost never gets here. Written out without the loop, it ran 1 to 6% slower
-    // everywhere but on the UHD 770 under DX12.)
-    let u0 = fe_to_u256(x);
+    // everywhere but on the UHD 770 under DX12.) BETA * x comes first, so the 8 words of the
+    // canonical x are not kept through its long sums: the UHD 770 ran short suffixes about 1%
+    // faster, and the queued check of an 8 character suffix 4% faster under DX12.
     let u1 = fe_beta_to_u256(x);
+    let u0 = fe_to_u256(x);
     let u2 = u256_neg_sum(u0, u1);
     for (var power = 0u; power < 3u; power++) {
         var u = u0;
