@@ -23,7 +23,20 @@ k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 wasm-bindgen = "=0.2.127"
 wasm-bindgen-futures = "0.4"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Not the whole profile: a stripped wasm hides the names wasm-bindgen looks for, and it falls
+# back to different glue.
+[profile.release.package.vanity-cli]
+strip = "symbols"
+
 [profile.flamegraph]
 inherits = "release"
 debug = true
+strip = "none"
+
+# Not left to the strip above: the override for vanity-cli comes along from release and wins.
+[profile.flamegraph.package.vanity-cli]
 strip = "none"
