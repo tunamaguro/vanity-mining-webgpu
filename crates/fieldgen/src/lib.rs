@@ -1277,13 +1277,15 @@ fn fe_suffix_fracs(bounds: &[u64; N], r: u32) -> String {
     let plan = suffix_fracs(bounds, r);
     let mut b = Body::default();
     let a = param(&mut b, "a", bounds);
-    for (m, fractions) in plan.fractions.iter().enumerate() {
-        let terms: Vec<String> = (0..N)
-            .filter(|&k| fractions[k] != 0)
-            .map(|k| format!("{} * {:#x}u", a[k].e, fractions[k]))
-            .collect();
-        let _ = writeln!(b.out, "    let s{m} = {};", terms.join(" + "));
-    }
+    // Keep the sparse dot product of x. For BETA * x the dense sum can use
+    // the same packed coefficients as the top word estimate, modulo 2^32.
+    let [x, beta] = &plan.fractions;
+    let terms: Vec<String> = (0..N)
+        .filter(|&k| x[k] != 0)
+        .map(|k| format!("{} * {:#x}u", a[k].e, x[k]))
+        .collect();
+    let _ = writeln!(b.out, "    let s0 = {};", terms.join(" + "));
+    let _ = writeln!(b.out, "    let s1 = {};", beta_dot(beta));
     let _ = writeln!(
         b.out,
         "    return vec3<u32>(s0, s1, 0u - (s0 + s1) - {}u);",

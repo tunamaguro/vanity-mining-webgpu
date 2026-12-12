@@ -1261,7 +1261,7 @@ fn fe_suffix_fracs_6(a: Fe) -> vec3<u32> {
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0xc4000000u + a18 * 0x10u + a19 * 0x20000u;
-    let s1 = a0 * 0x39eba5a8u + a1 * 0x74b515b2u + a2 * 0xa2b657c0u + a3 * 0xcaf80e20u + a4 * 0x1c41b99u + a5 * 0x8373223cu + a6 * 0x64479eacu + a7 * 0xf3d58686u + a8 * 0xb0d0d3a6u + a9 * 0x1a74ce78u + a10 * 0x99cf0497u + a11 * 0xe092ea25u + a12 * 0x5d44bd62u + a13 * 0x97ac4caeu + a14 * 0x8995c139u + a15 * 0xb8272d85u + a16 * 0xe5b0a3b1u + a17 * 0x14763f36u + a18 * 0xc7e6dee7u + a19 * 0xdbdcf494u;
+    let s1 = a[0] * 0x39eba5a8u + a1 * 0xcf0d15b2u + a[1] * 0xa2b657c0u + a3 * 0x73380e20u + a[2] * 0x1c41b99u + a5 * 0x67da223cu + a[3] * 0x64479eacu + a7 * 0x55298686u + a[4] * 0xb0d0d3a6u + a9 * 0x46cece78u + a[5] * 0x99cf0497u + a11 * 0xdbfbea25u + a[6] * 0x5d44bd62u + a13 * 0xda4a4caeu + a[7] * 0x8995c139u + a15 * 0xf6ee2d85u + a[8] * 0xe5b0a3b1u + a17 * 0x70c53f36u + a[9] * 0xc7e6dee7u + a19 * 0xfcf5f494u;
     return vec3<u32>(s0, s1, 0u - (s0 + s1) - 335962u);
 }
 
@@ -1290,7 +1290,7 @@ fn fe_suffix_fracs_11(a: Fe) -> vec3<u32> {
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0xa6200000u + a19 * 0x1000u;
-    let s1 = a0 * 0x91cf5d2du + a1 * 0xeba5a8adu + a2 * 0xb515b2beu + a3 * 0xb657c071u + a4 * 0xf80e20dcu + a5 * 0xc41b9911u + a6 * 0x73223cf5u + a7 * 0x479eac34u + a8 * 0xd586869du + a9 * 0xd0d3a673u + a10 * 0x74ce7824u + a11 * 0xcf049751u + a12 * 0x92ea25ebu + a13 * 0x44bd6265u + a14 * 0xac4cae09u + a15 * 0x95c1396cu + a16 * 0x272d851du + a17 * 0xb0a3b1f9u + a18 * 0x763f36f7u + a19 * 0xe6dee7a4u;
+    let s1 = a[0] * 0x91cf5d2du + a1 * 0x8e78a8adu + a[1] * 0xb515b2beu + a3 * 0x399c071u + a[2] * 0xf80e20dcu + a5 * 0xa33f9911u + a[3] * 0x73223cf5u + a7 * 0xaa9ac34u + a[4] * 0xd586869du + a9 * 0x4a36a673u + a[5] * 0x74ce7824u + a11 * 0x56e09751u + a[6] * 0x92ea25ebu + a13 * 0x1ed26265u + a[7] * 0xac4cae09u + a15 * 0xe7b8396cu + a[8] * 0x272d851du + a17 * 0x2b86b1f9u + a[9] * 0x763f36f7u + a19 * 0xafe7e7a4u;
     return vec3<u32>(s0, s1, 0u - (s0 + s1) - 293578u);
 }
 
@@ -1319,7 +1319,7 @@ fn fe_suffix_fracs_16(a: Fe) -> vec3<u32> {
     let a18 = a[9] & 0xffffu;
     let a19 = a[9] >> 16u;
     let s0 = a0 * 0x35310000u + a1 * 0x20000000u + a19 * 0x80u;
-    let s1 = a0 * 0xa48e7ae9u + a1 * 0xcf5d2d45u + a2 * 0xa5a8ad95u + a3 * 0x15b2be03u + a4 * 0x57c07106u + a5 * 0xe20dcc8u + a6 * 0x1b9911e7u + a7 * 0x223cf561u + a8 * 0x9eac3434u + a9 * 0x86869d33u + a10 * 0xd3a673c1u + a11 * 0xce7824bau + a12 * 0x497512fu + a13 * 0xea25eb13u + a14 * 0xbd626570u + a15 * 0x4cae09cbu + a16 * 0xc1396c28u + a17 * 0x2d851d8fu + a18 * 0xa3b1f9b7u + a19 * 0x3f36f73du;
+    let s1 = a[0] * 0xa48e7ae9u + a1 * 0x54742d45u + a[1] * 0xa5a8ad95u + a3 * 0x681dbe03u + a[2] * 0x57c07106u + a5 * 0x9d1adcc8u + a[3] * 0x1b9911e7u + a7 * 0x1055f561u + a[4] * 0x9eac3434u + a9 * 0x52529d33u + a[5] * 0xd3a673c1u + a11 * 0x5ab724bau + a[6] * 0x497512fu + a13 * 0x98f6eb13u + a[7] * 0xbd626570u + a15 * 0xe73e09cbu + a[8] * 0xc1396c28u + a17 * 0xc15d1d8fu + a[9] * 0xa3b1f9b7u + a19 * 0x457ff73du;
     return vec3<u32>(s0, s1, 0u - (s0 + s1) - 367997u);
 }
 
