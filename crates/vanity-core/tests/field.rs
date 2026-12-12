@@ -595,8 +595,8 @@ fn field_edges() -> Vec<U256> {
         &p - pow2(32) - 977u16,
         &p - 2u8,
         &p - 1u8,
-        // Around the 13-bit limbs of field_mul.wgsl: one full limb, the start of the top
-        // limb (bit 247), and a full top limb.
+        // Around the 13-bit limbs of field_limbs.wgsl's fe_mul: one full limb, the start of the
+        // top limb (bit 247), and a full top limb.
         pow2(13) - 1u8,
         pow2(247) - 1u8,
         pow2(247),

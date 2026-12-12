@@ -261,7 +261,6 @@ async fn run(args: &Args) -> Result<()> {
         if let Some(setup) = tuner.record(steps, took.as_secs_f64()) {
             let keys = search.keys_per_advance(steps);
             let patterns = search.patterns().clone();
-            // The old buffers go before the new ones are made.
             drop(search);
             search =
                 match Search::random_with_batch(&gpu, patterns.clone(), setup.threads, setup.batch)
