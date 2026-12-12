@@ -6,7 +6,7 @@
 /// 256-bit unsigned integer arithmetic (`U256`, `u256_add`, `u256_sub`).
 pub const U256: &str = include_str!("shaders/u256.wgsl");
 
-/// Arithmetic mod secp256k1's field prime p (`fe_add`, `fe_mul`, `fe_inv`, ...) on the `Fe`
+/// Arithmetic mod secp256k1's field prime p (`fe_sub`, `fe_mul`, `fe_inv`, ...) on the `Fe`
 /// limbs: field.wgsl with the generated field_limbs.wgsl. Goes after [`U256`].
 pub const FIELD: &str = concat!(
     include_str!("shaders/field.wgsl"),

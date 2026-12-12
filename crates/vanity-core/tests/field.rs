@@ -24,11 +24,6 @@ type Limbs = [u32; N];
 type Fe = [u32; WORDS];
 
 #[test]
-fn fe_add() {
-    check_field("fe_add", |x, y, p| (x + y) % p);
-}
-
-#[test]
 fn fe_sub() {
     check_field("fe_sub", |x, y, p| (x + p - y) % p);
 }
@@ -125,11 +120,6 @@ fn beta_to_u256_columns() {
         let total = low + (BigUint::from(carry) << 256u32);
         assert_eq!(total % &p, value(&x) * &beta % &p, "for {x:?}");
     }
-}
-
-#[test]
-fn limbs_add() {
-    check_limbs("add", |x, y, p| (x + y) % p);
 }
 
 #[test]

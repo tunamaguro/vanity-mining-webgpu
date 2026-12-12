@@ -77,10 +77,10 @@ const HEADER: &str = "\
 // limbs 0..10 takes both folds and nothing is left above 2^260. fe_mul gets the columns with one
 // level of Karatsuba (300 partial products instead of 400). fe_sqr needs a_i * a_j only once
 // for both a_i * a_j and a_j * a_i, and gets those cross terms with one level of Karatsuba too:
-// 165 partial products instead of 210. fe_add and fe_sub add or subtract whole words, two
-// limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
-// half of a word borrows from the other), then pass every limb's carry one limb up, still on
-// the words: a few masks and shifts move both carries of a word at once.
+// 165 partial products instead of 210. fe_sub subtracts whole words, two limbs at a time
+// (after adding a multiple of p, so that no limb goes below zero and no half of a word borrows
+// from the other), then passes every limb's carry one limb up, still on the words: a few masks
+// and shifts move both carries of a word at once.
 ";
 
 /// A WGSL expression and an upper bound of its value.
@@ -811,21 +811,6 @@ fn packed_literals(limbs: &[u64; N]) -> Vec<String> {
         .collect()
 }
 
-fn fe_add(bounds: &[u64; N]) -> Generated {
-    let mut b = Body::default();
-    // Word by word: each half is the sum of two limbs, which stays below 2^16.
-    let words: Vec<String> = (0..WORDS).map(|w| format!("a[{w}] + b[{w}]")).collect();
-    let max: [u64; N] = std::array::from_fn(|k| 2 * bounds[k]);
-    let out = spread_words(&mut b, &words, &max);
-    Generated {
-        wgsl: format!(
-            "// (a + b) mod p.\nfn fe_add(a: Fe, b: Fe) -> Fe {{\n{}}}\n",
-            b.out
-        ),
-        out,
-    }
-}
-
 fn fe_sub(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let d = sub_offset(bounds);
@@ -1448,15 +1433,14 @@ fn fe_sub2(bounds: &[u64; N]) -> Generated {
 }
 
 /// The limb bounds every generated function accepts and keeps to: the smallest bounds that
-/// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_add, fe_sub,
-/// fe_mul_wide and fe_sub2.
+/// hold the limbs of fe_from_u256 and are closed under fe_mul, fe_sqr, fe_sub, fe_mul_wide
+/// and fe_sub2.
 pub fn limb_bounds() -> [u64; N] {
     let mut bounds = fe_from_u256().out;
     loop {
         let outs = [
             fe_mul(&bounds).out,
             fe_sqr(&bounds).out,
-            fe_add(&bounds).out,
             fe_sub(&bounds).out,
             fe_mul_wide(&bounds).out,
             fe_sub2(&bounds).out,
@@ -1491,7 +1475,6 @@ pub fn generate() -> String {
     let mut parts = vec![
         fe_mul(&bounds).wgsl,
         fe_sqr(&bounds).wgsl,
-        fe_add(&bounds).wgsl,
         fe_sub(&bounds).wgsl,
         fe_add_wide(&bounds),
         fe_sub_wide(&bounds),

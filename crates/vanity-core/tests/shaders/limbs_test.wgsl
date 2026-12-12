@@ -16,15 +16,6 @@ fn test_to_u256(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn test_add(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&a) {
-        return;
-    }
-    store_result(i, fe_to_u256(fe_add(a[i], b[i])));
-}
-
-@compute @workgroup_size(64)
 fn test_sub(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= arrayLength(&a) {

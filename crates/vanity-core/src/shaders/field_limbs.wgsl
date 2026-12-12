@@ -32,10 +32,10 @@
 // limbs 0..10 takes both folds and nothing is left above 2^260. fe_mul gets the columns with one
 // level of Karatsuba (300 partial products instead of 400). fe_sqr needs a_i * a_j only once
 // for both a_i * a_j and a_j * a_i, and gets those cross terms with one level of Karatsuba too:
-// 165 partial products instead of 210. fe_add and fe_sub add or subtract whole words, two
-// limbs at a time (fe_sub adds a multiple of p first, so that no limb goes below zero and no
-// half of a word borrows from the other), then pass every limb's carry one limb up, still on
-// the words: a few masks and shifts move both carries of a word at once.
+// 165 partial products instead of 210. fe_sub subtracts whole words, two limbs at a time
+// (after adding a multiple of p, so that no limb goes below zero and no half of a word borrows
+// from the other), then passes every limb's carry one limb up, still on the words: a few masks
+// and shifts move both carries of a word at once.
 //
 // Limb bounds (limb 0 first):
 //     8191, 8200, 11267, 8196, 8195, 8195, 8195, 8195, 8195, 8195
@@ -592,33 +592,6 @@ fn fe_sqr(a: Fe) -> Fe {
     let r11 = j11 & 8191u;
     let r12 = vh12 + (j11 >> 13u);
     return Fe(v0 | (v1 << 16u), v2 | (v3 << 16u), v4 | (v5 << 16u), v6 | (v7 << 16u), v8 | (v9 << 16u), v10 | (r11 << 16u), r12 | (vh13 << 16u), vh14 | (vh15 << 16u), vh16 | (vh17 << 16u), vh18 | (vh19 << 16u));
-}
-
-// (a + b) mod p.
-fn fe_add(a: Fe, b: Fe) -> Fe {
-    let w0 = a[0] + b[0];
-    let w1 = a[1] + b[1];
-    let w2 = a[2] + b[2];
-    let w3 = a[3] + b[3];
-    let w4 = a[4] + b[4];
-    let w5 = a[5] + b[5];
-    let w6 = a[6] + b[6];
-    let w7 = a[7] + b[7];
-    let w8 = a[8] + b[8];
-    let w9 = a[9] + b[9];
-    let top = w9 >> 29u;
-    let t = (w0 & 8191u) + top * 15632u;
-    let r0 = (t & 8191u) + (w0 & 0x1fff0000u) + ((w0 & 0xe000u) << 3u) + ((t >> 13u) << 16u);
-    let r1 = (w1 & 0x1fff1fffu) + ((w1 & 0xe000u) << 3u) + (w0 >> 29u) + (top << 10u);
-    let r2 = (w2 & 0x1fff1fffu) + ((w2 & 0xe000u) << 3u) + (w1 >> 29u);
-    let r3 = (w3 & 0x1fff1fffu) + ((w3 & 0xe000u) << 3u) + (w2 >> 29u);
-    let r4 = (w4 & 0x1fff1fffu) + ((w4 & 0xe000u) << 3u) + (w3 >> 29u);
-    let r5 = (w5 & 0x1fff1fffu) + ((w5 & 0xe000u) << 3u) + (w4 >> 29u);
-    let r6 = (w6 & 0x1fff1fffu) + ((w6 & 0xe000u) << 3u) + (w5 >> 29u);
-    let r7 = (w7 & 0x1fff1fffu) + ((w7 & 0xe000u) << 3u) + (w6 >> 29u);
-    let r8 = (w8 & 0x1fff1fffu) + ((w8 & 0xe000u) << 3u) + (w7 >> 29u);
-    let r9 = (w9 & 0x1fff1fffu) + ((w9 & 0xe000u) << 3u) + (w8 >> 29u);
-    return Fe(r0, r1, r2, r3, r4, r5, r6, r7, r8, r9);
 }
 
 // (a - b) mod p. Adds a multiple of p first (each limb of it at least the bound of
