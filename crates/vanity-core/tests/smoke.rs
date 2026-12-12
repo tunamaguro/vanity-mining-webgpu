@@ -6,7 +6,7 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn compute_shader_runs() {
-    let gpu = match pollster::block_on(Gpu::new()) {
+    let gpu = match vanity_core::block_on(Gpu::new()) {
         Ok(gpu) => gpu,
         Err(e) if std::env::var_os("VANITY_REQUIRE_GPU").is_some() => panic!("{e:?}"),
         Err(e) => {

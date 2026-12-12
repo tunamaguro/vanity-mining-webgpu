@@ -1,5 +1,5 @@
 //! Checks the WGSL that `vanity_core::matcher` generates against `vanity_core::pattern`, the CPU
-//! matcher, and its checksum against the bech32 crate.
+//! matcher, and its checksum against the npub encoder (`vanity_core::nip19`).
 //!
 //! The cases are random 256-bit numbers (encoding does not care whether x belongs to a point),
 //! and the CPU side looks at their npubs. Every scenario is one set of patterns run over all

@@ -110,7 +110,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::ListAdapters) => {
-            pollster::block_on(list_adapters());
+            vanity_core::block_on(list_adapters());
             return ExitCode::SUCCESS;
         }
         Ok(Command::Search(args)) => args,
@@ -119,7 +119,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match pollster::block_on(run(&args)) {
+    match vanity_core::block_on(run(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Debug prints the pseudo-backtrace with the notes; Display only the kind.
