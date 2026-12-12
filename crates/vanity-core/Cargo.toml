@@ -20,3 +20,4 @@ wgpu.workspace = true
 [dev-dependencies]
 fieldgen.workspace = true
 num-bigint.workspace = true
+proptest.workspace = true

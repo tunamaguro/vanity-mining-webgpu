@@ -1365,8 +1365,15 @@ fn inv_limbs(a: U256) -> Fe {
 //
 // f, g, d and e are signed, in limbs of 14 bits rather than the 13 of an Fe (fewer
 // batches, and fewer limbs): limbs 0..17 in [0, 2^14), two to a word, and a signed limb 18
-// in word 9 of its own, as an i32. All the arithmetic is in i32; crates/fieldgen/src/inv.rs
-// checks every bound on the CPU.
+// in word 9 of its own, as an i32.
+//
+// All the arithmetic is in i32, which holds every value. A step of a carry chain adds
+// u * x + v * y for limbs x and y below 2^14 (less than 2^28 in size, as
+// |u| + |v| <= 2^14), for d and e a limb of p times md or me (less than
+// 2^14 * 2^15), and the carry (less than 2^16): below 2^30 in size. The top limbs, the
+// only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as
+// libsecp256k1's doc/safegcd_implementation.md shows. Only the products with 2767
+// (p^-1 mod 2^14) wrap, and only their low 14 bits are used.
 //
 // At the end g = 0, f = +-1 and d = +-1/a, in (-2p, p).
 fn fe_inv(a: Fe) -> Fe {

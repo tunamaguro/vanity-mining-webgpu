@@ -22,6 +22,8 @@ fieldgen = { path = "crates/fieldgen" }
 wgpu = "31"
 env_logger = { version = "0.11", default-features = false }
 num-bigint = "0.5"
+# Without fork and timeout, which run each case in a child process: the GPU tests do not need it.
+proptest = { version = "1", default-features = false, features = ["std"] }
 lexopt = "0.3"
 k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 # Pinned exactly: the wasm-bindgen CLI that generates the JavaScript glue must be the same

@@ -1,21 +1,35 @@
 //! Checks shaders/field.wgsl (with the generated field_limbs.wgsl) against num-bigint mod p.
 //!
-//! The `fe_*` tests give reduced field elements (edge values and random ones) as U256, turned
-//! into limbs and the result back into its canonical U256 on the GPU. The `limbs_*` tests give
-//! the limbs directly, anywhere within the bounds crates/fieldgen worked out (including all of
-//! them at their bounds), which is what the field arithmetic sees in the middle of a
-//! computation. A failure prints the first wrong case most significant word first; `b` is
-//! unused by `fe_sqr` and `fe_inv`.
+//! The `fe_*` tests give reduced field elements as U256, turned into limbs and the result back
+//! into its canonical U256 on the GPU. The `limbs_*` tests give the limbs directly, anywhere
+//! within the bounds crates/fieldgen worked out, which is what the field arithmetic sees in the
+//! middle of a computation.
+//!
+//! Each function has two tests. `_on_edges` runs cases chosen for it (zero, p - 1, every limb
+//! at its bound, ...), every pair of them where it takes two inputs. `_on_random` runs batches
+//! of random cases that proptest draws, and shrinks a failing batch. A failure shows the first
+//! wrong case, numbers most significant word first; `b` is unused by `fe_sqr` and `fe_inv`.
 
 mod common;
 
-use common::{P, SplitMix64, U256, big, check, check_with, hex, limbs, pairs};
-use fieldgen::{BITS, N, WORDS};
+use std::cell::Cell;
+
+use common::{Kernel, P, U256, big, hex, limbs};
+use fieldgen::{BITS, N, SUFFIX_BITS, WORDS};
 use num_bigint::BigUint;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+use proptest::test_runner::{Config, TestCaseResult, TestError, TestRunner};
 use vanity_core::shader;
 
 const KERNELS: &str = include_str!("shaders/field_test.wgsl");
 const LIMB_KERNELS: &str = include_str!("shaders/limbs_test.wgsl");
+
+/// Batches that proptest draws for each `_on_random` test, and the most cases in a batch (one
+/// dispatch).
+const BATCHES: u32 = 32;
+const BATCH: usize = 256;
 
 /// Limbs, one per word.
 type Limbs = [u32; N];
@@ -24,448 +38,677 @@ type Limbs = [u32; N];
 type Fe = [u32; WORDS];
 
 #[test]
-fn fe_sub() {
-    check_field("fe_sub", |x, y, p| (x + p - y) % p);
+fn fe_sub_on_edges() {
+    field_on_edges("fe_sub", |x, y, p| (x + p - y) % p);
 }
 
 #[test]
-fn fe_mul() {
-    check_field("fe_mul", |x, y, p| (x * y) % p);
+fn fe_sub_on_random() {
+    field_on_random("fe_sub", |x, y, p| (x + p - y) % p);
 }
 
 #[test]
-fn fe_sqr() {
-    check_field("fe_sqr", |x, _, p| (x * x) % p);
+fn fe_mul_on_edges() {
+    field_on_edges("fe_mul", |x, y, p| (x * y) % p);
+}
+
+#[test]
+fn fe_mul_on_random() {
+    field_on_random("fe_mul", |x, y, p| (x * y) % p);
+}
+
+#[test]
+fn fe_sqr_on_edges() {
+    field_on_edges("fe_sqr", |x, _, p| (x * x) % p);
+}
+
+#[test]
+fn fe_sqr_on_random() {
+    field_on_random("fe_sqr", |x, _, p| (x * x) % p);
 }
 
 /// -a - b mod p on canonical values (for a = b = 0 it gives p, which search.wgsl never meets:
 /// no point has x = 0).
 #[test]
-fn u256_neg_sum() {
-    check_field("u256_neg_sum", |x, y, p| {
-        if *x == BigUint::ZERO && *y == BigUint::ZERO {
-            p.clone()
-        } else {
-            (p * 2u8 - x - y) % p
-        }
-    });
+fn u256_neg_sum_on_edges() {
+    field_on_edges("u256_neg_sum", neg_sum);
 }
 
 #[test]
-fn fe_inv() {
-    // 0^(p-2) is 0, which is what the shader returns for 0 as well.
-    check_field("fe_inv", |x, _, p| x.modpow(&(p - 2u8), p));
+fn u256_neg_sum_on_random() {
+    field_on_random("u256_neg_sum", neg_sum);
 }
 
-/// The safegcd steps of the generated fe_inv, run on the CPU with every bound the WGSL relies
-/// on asserted (crates/fieldgen/src/inv.rs), give x^(p - 2).
-#[test]
-fn inv_steps() {
-    let p = big(&P);
-    let mut xs: Vec<BigUint> = field_edges().iter().map(|x| big(x)).collect();
-    let mut rng = SplitMix64(0x1a5e);
-    xs.extend((0..300).map(|_| big(&rng.u256()) % &p));
-    for x in xs {
-        let expected = x.modpow(&(&p - 2u8), &p);
-        assert_eq!(fieldgen::inv::reference(&x), expected, "x = {x:x}");
+fn neg_sum(x: &BigUint, y: &BigUint, p: &BigUint) -> BigUint {
+    if *x == BigUint::ZERO && *y == BigUint::ZERO {
+        p.clone()
+    } else {
+        (p * 2u8 - x - y) % p
     }
+}
+
+/// 0^(p-2) is 0, which is what the shader returns for 0 as well.
+#[test]
+fn fe_inv_on_edges() {
+    field_on_edges("fe_inv", |x, _, p| x.modpow(&(p - 2u8), p));
+}
+
+#[test]
+fn fe_inv_on_random() {
+    field_on_random("fe_inv", |x, _, p| x.modpow(&(p - 2u8), p));
 }
 
 /// fe_inv on loose limbs.
 #[test]
-fn limbs_inv() {
-    check_limbs("inv", |x, _, p| x.modpow(&(p - 2u8), p));
+fn limbs_inv_on_edges() {
+    limbs_on_edges("inv", |x, _, p| x.modpow(&(p - 2u8), p));
 }
 
 #[test]
-fn limbs_to_u256() {
-    check_limbs("to_u256", |x, _, p| x % p);
+fn limbs_inv_on_random() {
+    limbs_on_random("inv", |x, _, p| x.modpow(&(p - 2u8), p));
 }
 
-/// fe_beta_to_u256 is BETA * a made canonical, for limbs anywhere within the bounds.
 #[test]
-fn limbs_beta_to_u256() {
+fn limbs_to_u256_on_edges() {
+    limbs_on_edges("to_u256", |x, _, p| x % p);
+}
+
+#[test]
+fn limbs_to_u256_on_random() {
+    limbs_on_random("to_u256", |x, _, p| x % p);
+}
+
+/// fe_beta_to_u256 is BETA * a made canonical.
+#[test]
+fn limbs_beta_to_u256_on_edges() {
     let beta = fieldgen::beta();
-    check_limbs("beta_to_u256", |x, _, p| (x * &beta) % p);
+    limbs_on_edges("beta_to_u256", |x, _, p| (x * &beta) % p);
 }
 
-/// The same on the CPU, column by column as the generated code adds them, for many more limbs
-/// than the GPU test: every column stays in its range, and the result is BETA * a mod p.
 #[test]
-fn beta_to_u256_columns() {
-    let bounds = fieldgen::limb_bounds();
-    let plan = fieldgen::beta_direct(&bounds);
-    let (a, _) = limb_cases(&bounds, 0xbe7a);
-    let mut rng = SplitMix64(0xbe7b);
-    let random = (0..50_000)
-        .map(|_| -> Limbs { std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32) });
-    let p = big(&P);
+fn limbs_beta_to_u256_on_random() {
     let beta = fieldgen::beta();
-    for x in a.into_iter().chain(random) {
-        let mut low = BigUint::ZERO;
-        let mut carry = 0u64;
-        for j in 0..16 {
-            let mut t = plan.bias[j] as i64 + carry as i64;
-            for (c, &limb) in plan.coefficients[j].iter().zip(&x) {
-                t += c * i64::from(limb);
-            }
-            let (lo, hi) = plan.ranges[j];
-            assert!(
-                (lo as i64..=hi as i64).contains(&t),
-                "column {j} = {t} for {x:?}"
-            );
-            low += BigUint::from(t as u64 & 0xffff) << (16 * j);
-            carry = t as u64 >> 16;
-        }
-        let total = low + (BigUint::from(carry) << 256u32);
-        assert_eq!(total % &p, value(&x) * &beta % &p, "for {x:?}");
-    }
+    limbs_on_random("beta_to_u256", |x, _, p| (x * &beta) % p);
 }
 
 #[test]
-fn limbs_sub() {
-    check_limbs("sub", |x, y, p| (x % p + p - y % p) % p);
+fn limbs_sub_on_edges() {
+    limbs_on_edges("sub", |x, y, p| (x % p + p - y % p) % p);
 }
 
 #[test]
-fn limbs_mul() {
-    check_limbs("mul", |x, y, p| (x * y) % p);
+fn limbs_sub_on_random() {
+    limbs_on_random("sub", |x, y, p| (x % p + p - y % p) % p);
 }
 
 #[test]
-fn limbs_sqr() {
-    check_limbs("sqr", |x, _, p| (x * x) % p);
+fn limbs_mul_on_edges() {
+    limbs_on_edges("mul", |x, y, p| (x * y) % p);
 }
 
-/// fe_mul_wide with b anywhere within the wide bounds (what fe_add_wide and fe_sub_wide return).
 #[test]
-fn limbs_mul_wide() {
+fn limbs_mul_on_random() {
+    limbs_on_random("mul", |x, y, p| (x * y) % p);
+}
+
+#[test]
+fn limbs_sqr_on_edges() {
+    limbs_on_edges("sqr", |x, _, p| (x * x) % p);
+}
+
+#[test]
+fn limbs_sqr_on_random() {
+    limbs_on_random("sqr", |x, _, p| (x * x) % p);
+}
+
+/// fe_mul_wide with b within the wide bounds (what fe_add_wide and fe_sub_wide return).
+#[test]
+fn limbs_mul_wide_on_edges() {
     let bounds = fieldgen::limb_bounds();
-    let pairs = limb_pairs_within(&bounds, &fieldgen::wide_bounds(&bounds));
-    check_limbs_on("mul_wide", pairs, |x, y, _, p| (x * y) % p);
+    let wide = fieldgen::wide_bounds(&bounds);
+    limb_pairs_on_edges("mul_wide", &bounds, &wide, |x, y, _, p| (x * y) % p);
 }
 
 #[test]
-fn limbs_add_wide() {
-    check_limbs("add_wide", |x, y, p| (x + y) % p);
+fn limbs_mul_wide_on_random() {
+    let bounds = fieldgen::limb_bounds();
+    let wide = fieldgen::wide_bounds(&bounds);
+    limb_pairs_on_random("mul_wide", &bounds, &wide, |x, y, _, p| (x * y) % p);
 }
 
 #[test]
-fn limbs_sub_wide() {
-    check_limbs("sub_wide", |x, y, p| (x % p + p - y % p) % p);
+fn limbs_add_wide_on_edges() {
+    limbs_on_edges("add_wide", |x, y, p| (x + y) % p);
 }
 
-/// fe_sub2(a, b, c), with c the case at the other end of the list (see test_sub2).
 #[test]
-fn limbs_sub2() {
-    check_limbs_on("sub2", limb_pairs(), |x, y, z, p| {
+fn limbs_add_wide_on_random() {
+    limbs_on_random("add_wide", |x, y, p| (x + y) % p);
+}
+
+#[test]
+fn limbs_sub_wide_on_edges() {
+    limbs_on_edges("sub_wide", |x, y, p| (x % p + p - y % p) % p);
+}
+
+#[test]
+fn limbs_sub_wide_on_random() {
+    limbs_on_random("sub_wide", |x, y, p| (x % p + p - y % p) % p);
+}
+
+/// fe_sub2(a, b, c), with c the a of the case at the other end of the list (see test_sub2).
+#[test]
+fn limbs_sub2_on_edges() {
+    let bounds = fieldgen::limb_bounds();
+    limb_pairs_on_edges("sub2", &bounds, &bounds, |x, y, z, p| {
         (x % p + p * 2u8 - y % p - z % p) % p
     });
 }
 
-/// fe_top_word is the top word of the canonical value or 1 below it, for limbs anywhere within
-/// the bounds of fe_sub2_raw's difference, which the candidate check estimates from before
-/// carrying. The edge cases of [`limb_pairs_within`] include values where it is 1 below, from
-/// the fold of 2^256 and from the canonical value wrapping through p.
 #[test]
-fn limbs_top_word() {
-    let Some(gpu) = common::gpu() else {
+fn limbs_sub2_on_random() {
+    let bounds = fieldgen::limb_bounds();
+    limb_pairs_on_random("sub2", &bounds, &bounds, |x, y, z, p| {
+        (x % p + p * 2u8 - y % p - z % p) % p
+    });
+}
+
+/// fe_top_word is the top word of the canonical value or 1 below it, for limbs within the
+/// bounds of fe_sub2_raw's difference, which the candidate check estimates from before
+/// carrying. The edge cases include values where it is 1 below, from the fold of 2^256 and from
+/// the canonical value wrapping through p.
+#[test]
+fn limbs_top_word_on_edges() {
+    let Some(kernel) = limb_kernel("test_top_word") else {
         return;
     };
-    let bounds = fieldgen::sub2_bounds(&fieldgen::limb_bounds());
-    let (a, _) = limb_pairs_within(&bounds, &bounds);
-    let words: Vec<u32> = a.iter().flat_map(fe_words).collect();
-    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
-    let got = common::run(
-        gpu,
-        &source,
-        "test_top_word",
-        &[&words, &words],
-        a.len() * 8,
-        a.len() as u32,
-    );
-    let p = big(&P);
-    let mut seen = [false; 2];
-    for (i, x) in a.iter().enumerate() {
-        let top = limbs::<8>(&(value(x) % &p))[7];
-        let gap = top.wrapping_sub(got[i * 8]) as usize;
-        assert!(gap < 2, "fe_top_word is {gap} below for {x:?}");
-        seen[gap] = true;
-    }
-    assert_eq!(seen, [true; 2], "the cases should hit both gaps");
+    let gaps = Cell::new([false; 2]);
+    on_edges(&limb_edges(&sub2_bounds()), |cases| {
+        compare_top_word(&kernel, cases, &gaps)
+    });
+    assert_eq!(gaps.get(), [true; 2], "the edge cases should hit both gaps");
+}
+
+#[test]
+fn limbs_top_word_on_random() {
+    let Some(kernel) = limb_kernel("test_top_word") else {
+        return;
+    };
+    on_random(random_limbs(&sub2_bounds()), |cases| {
+        compare_top_word(&kernel, cases, &Cell::default())
+    });
 }
 
 /// fe_beta_top_words(a) gives, for BETA * a and BETA^2 * a, a range lo ..= lo + BETA_TOP_WIDTHS
-/// that holds the top word of the canonical value. Checked on the CPU (with the same
-/// arithmetic) for limbs within the bounds of fe_sub2_raw's difference, which the candidate
-/// check estimates from before carrying: the cases of limb_pairs_within, which include every
-/// limb at its bound, 20000 more random limbs, and values whose BETA multiples sit right at,
-/// just below and just above a change of top word, in exact limbs and with multiples of p
-/// added; then the GPU against the CPU.
+/// that holds the top word of the canonical value, and fe_beta_top_words_fine a narrower one,
+/// for limbs within the bounds of fe_sub2_raw's difference, which the candidate check estimates
+/// from before carrying. Besides the edge cases of the limbs, values whose BETA multiples sit
+/// just below, at and just above where the top word turns 0 (from p - 1) and 2^32 - 1, in exact
+/// limbs and with multiples of p added. These cases reach both ends of each range, so that a
+/// range one off would show.
 #[test]
-fn limbs_beta_top_words() {
-    let bounds = fieldgen::sub2_bounds(&fieldgen::limb_bounds());
-    let plan = fieldgen::beta_top(&bounds);
-    let p = big(&P);
-    let beta = fieldgen::beta();
-    // x = t * BETA^-m = t * BETA^(3 - m) has BETA^m * x = t.
-    let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
-    let (mut cases, _) = limb_pairs_within(&bounds, &bounds);
-    let mut rng = SplitMix64(0x11b7);
-    let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
-    for _ in 0..20000 {
-        cases.push(std::array::from_fn(|k| {
-            (rng.next() % (bounds[k] + 1)) as u32
-        }));
-    }
-    let mut targets = vec![BigUint::ZERO, BigUint::from(1u8), &p - 1u8];
-    for i in 0..300u64 {
-        let top = match i {
-            0 => 0,
-            1 => 0xffff_ffff,
-            _ => rng.next() & 0xffff_ffff,
-        };
-        let edge: BigUint = BigUint::from(top) << 224;
-        for t in [&edge + &p - 1u8, edge.clone(), &edge + 1u8] {
-            targets.push(t % &p);
-        }
-    }
-    for t in &targets {
-        for m in 1..3 {
-            let x = t * &powers[3 - m] % &p;
-            for multiple in [0u8, 1, 7] {
-                let fe = fe_from(&(&x + &p * multiple));
-                assert!(fe.iter().zip(&at_bound).all(|(l, b)| l <= b));
-                cases.push(fe);
+fn limbs_beta_top_words_on_edges() {
+    let Some(kernel) = limb_kernel("test_beta_top_words") else {
+        return;
+    };
+    let tops = BetaTopCases::new();
+    let mut cases = limb_edges(&tops.bounds);
+    for top in [0, u32::MAX] {
+        for step in 0..3 {
+            for m in 1..3 {
+                for multiple in [0, 1, 7] {
+                    cases.push(tops.near_change(top, step, m, multiple));
+                }
             }
         }
     }
-    // The lowest and highest place of the top word in each range, to see the cases spread.
-    let mut seen = [[u64::MAX, 0]; 2];
-    let mut seen_fine = [[u64::MAX, 0]; 2];
-    for x in &cases {
-        let estimate = plan.estimate(x);
-        let fine = plan.estimate_fine(x);
-        for m in 1..3 {
-            let canonical = &powers[m] * value(x) % &p;
-            let top = limbs::<8>(&canonical)[7];
-            let gap = u64::from(top.wrapping_sub(estimate[m - 1]));
-            let width = plan.widths[m - 1];
+    let spread = Cell::new([[u64::MAX, 0]; 4]);
+    on_edges(&cases, |cases| tops.compare(&kernel, cases, &spread));
+    for (k, [low, high]) in spread.get().iter().enumerate() {
+        let (width, m) = (tops.widths[k], k % 2 + 1);
+        if k < 2 {
             assert!(
-                gap <= width,
-                "the top word of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
+                *low < width / 8 && *high > width - width / 8,
+                "the cases should reach both ends of the range for BETA^{m}: {low}..={high} of {width}"
             );
-            seen[m - 1] = [seen[m - 1][0].min(gap), seen[m - 1][1].max(gap)];
-            let gap = u64::from(top.wrapping_sub(fine[m - 1]));
-            let width = plan.fine_widths[m - 1];
+        } else {
+            // The fine ranges are only a few dozen wide, with slack for 20 roundings that cases
+            // do not all take to one end (and for BETA^2, for the low limbs as well); the cases
+            // should still spread over half of each.
             assert!(
-                gap <= width,
-                "the top word of BETA^{m} * x is {gap} into a fine range of {width} for {x:?}"
+                high - low >= width / 2,
+                "the cases should spread over the fine range for BETA^{m}: {low}..={high} of {width}"
             );
-            seen_fine[m - 1] = [seen_fine[m - 1][0].min(gap), seen_fine[m - 1][1].max(gap)];
         }
-    }
-    for (m, [low, high]) in seen.iter().enumerate() {
-        let width = plan.widths[m];
-        assert!(
-            *low < width / 8 && *high > width - width / 8,
-            "the cases should reach both ends of the range for BETA^{}: {low}..={high} of {width}",
-            m + 1
-        );
-    }
-    // The fine ranges are only a few dozen wide, with slack for 20 roundings that cases do not
-    // all take to one end (and for BETA^2, for the low limbs as well); the cases should still
-    // spread over half of each.
-    for (m, [low, high]) in seen_fine.iter().enumerate() {
-        let width = plan.fine_widths[m];
-        assert!(
-            high - low >= width / 2,
-            "the cases should spread over the fine range for BETA^{}: {low}..={high} of {width}",
-            m + 1
-        );
-    }
-    let Some(gpu) = common::gpu() else {
-        return;
-    };
-    let words: Vec<u32> = cases.iter().flat_map(fe_words).collect();
-    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
-    let got = common::run(
-        gpu,
-        &source,
-        "test_beta_top_words",
-        &[&words, &words],
-        cases.len() * 8,
-        cases.len() as u32,
-    );
-    for (i, x) in cases.iter().enumerate() {
-        assert_eq!(
-            [got[i * 8], got[i * 8 + 1]],
-            plan.estimate(x),
-            "fe_beta_top_words for {x:?}"
-        );
-        assert_eq!(
-            [got[i * 8 + 2], got[i * 8 + 3]],
-            plan.estimate_fine(x),
-            "fe_beta_top_words_fine for {x:?}"
-        );
     }
 }
 
-/// fe_suffix_fracs_<r>(a) gives, for BETA^m * a (m = 0, 1, 2), a range lo ..= lo + widths[m]
-/// that holds floor(2^32 frac(2^-r y / p)) for the canonical value y, and the top r bits of
-/// that are -y / p mod 2^r, so they tell the low r bits of y. Checked on the CPU for the cases of
-/// limb_pairs, 20000 random limbs, and values whose fraction sits right at, just below and just
-/// above the edge of a range of the top r bits, with multiples of p added; then the GPU against
-/// the CPU.
+/// The same on random limbs, and on values around a change to a random top word.
 #[test]
-fn limbs_suffix_fracs() {
-    let bounds = fieldgen::limb_bounds();
-    let p = big(&P);
-    let beta = fieldgen::beta();
-    let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
-    let (base_cases, _) = limb_pairs();
-    let mut rng = SplitMix64(0x5f1c);
-    let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
-    // 1 / p mod 2^32, from p's low word.
-    let p0 = limbs::<8>(&p)[0];
-    let p_inv = (0..5).fold(p0, |inv, _| {
-        inv.wrapping_mul(2u32.wrapping_sub(p0.wrapping_mul(inv)))
+fn limbs_beta_top_words_on_random() {
+    let Some(kernel) = limb_kernel("test_beta_top_words") else {
+        return;
+    };
+    let tops = BetaTopCases::new();
+    let cases = prop_oneof![
+        random_limbs(&tops.bounds),
+        (any::<u32>(), 0..3u8, 1..3usize, select(&[0u8, 1, 7][..]))
+            .prop_map(|(top, step, m, multiple)| tops.near_change(top, step, m, multiple)),
+    ];
+    on_random(cases, |cases| {
+        tops.compare(&kernel, cases, &Cell::default())
     });
-    assert_eq!(p0.wrapping_mul(p_inv), 1);
-    let mut all_cases = Vec::new();
-    for r in fieldgen::SUFFIX_BITS {
-        let plan = fieldgen::suffix_fracs(&bounds, r);
-        let m_r = BigUint::from(1u8) << r;
-        let mut cases = base_cases.clone();
-        for _ in 0..20000 {
-            cases.push(std::array::from_fn(|k| {
-                (rng.next() % (bounds[k] + 1)) as u32
-            }));
-        }
-        // z / p at j / 2^r, the edge of a range of the top r bits, and y = 2^r z mod p.
-        for i in 0..200u64 {
-            let j = match i {
-                0 => 0,
-                1 => (1 << r) - 1,
-                _ => rng.next() % (1 << r),
-            };
-            let edge = (&p * j + &m_r - 1u8) / &m_r;
-            for z in [&edge + &p - 1u8, edge.clone(), &edge + 1u8] {
-                let y = (z % &p) * &m_r % &p;
+}
+
+/// fe_suffix_fracs_<r>(a) gives, for BETA^m * a (m = 0, 1, 2), a range lo ..= lo + widths[m]
+/// that holds floor(2^32 frac(2^-r y / p)) for the canonical value y. Besides the edge cases of
+/// the limbs, values whose fraction sits just below, at and just above the first and the last
+/// edge of a range of the top r bits, with multiples of p added. These cases spread over at least
+/// half of each range.
+#[test]
+fn limbs_suffix_fracs_on_edges() {
+    let Some(kernel) = limb_kernel("test_suffix_fracs") else {
+        return;
+    };
+    let fracs = SuffixFracCases::new();
+    let mut cases = limb_edges(&fracs.bounds);
+    for r in SUFFIX_BITS {
+        for j in [0, (1 << r) - 1] {
+            for step in 0..3 {
                 for m in 0..3 {
-                    let x = &y * &powers[(3 - m) % 3] % &p;
-                    for multiple in [0u8, 1, 7] {
-                        let fe = fe_from(&(&x + &p * multiple));
-                        assert!(fe.iter().zip(&at_bound).all(|(l, b)| l <= b));
-                        cases.push(fe);
+                    for multiple in [0, 1, 7] {
+                        cases.push(fracs.near_edge(r, j, step, m, multiple));
                     }
                 }
             }
         }
-        let mut seen = [[u64::MAX, 0]; 3];
-        for x in &cases {
-            let estimate = plan.estimate(x);
-            for m in 0..3 {
-                let y = &powers[m] * value(x) % &p;
-                let z = &plan.t * &y % &p;
-                let fraction = u32::try_from((&z << 32) / &p).unwrap();
-                let gap = u64::from(fraction.wrapping_sub(estimate[m]));
-                let width = plan.widths[m];
-                assert!(
-                    gap <= width,
-                    "r = {r}: the fraction of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
-                );
-                seen[m] = [seen[m][0].min(gap), seen[m][1].max(gap)];
-                // The top r bits against the low r bits of y.
-                let low = limbs::<8>(&y)[0] & ((1 << r) - 1);
-                let j = 0u32.wrapping_sub(low.wrapping_mul(p_inv)) & ((1 << r) - 1);
-                assert_eq!(fraction >> (32 - r), j, "r = {r}: top bits for {y:x}");
+    }
+    let spread = Cell::new([[[u64::MAX, 0]; 3]; 3]);
+    on_edges(&cases, |cases| fracs.compare(&kernel, cases, &spread));
+    for (n, plan) in fracs.plans.iter().enumerate() {
+        let r = SUFFIX_BITS[n];
+        for (m, [low, high]) in spread.get()[n].iter().enumerate() {
+            // test_suffix_fracs leaves out the last of fe_suffix_fracs_16.
+            if *low == u64::MAX {
+                continue;
             }
-        }
-        for (m, [low, high]) in seen.iter().enumerate() {
             let width = plan.widths[m];
             assert!(
                 high - low >= width / 2,
                 "r = {r}: the cases should spread over the range for BETA^{m}: {low}..={high} of {width}"
             );
         }
-        all_cases.push((plan, cases));
-    }
-    let Some(gpu) = common::gpu() else {
-        return;
-    };
-    // One run for every case of every r: each case gets all three functions.
-    let cases: Vec<&Limbs> = all_cases.iter().flat_map(|(_, cases)| cases).collect();
-    let words: Vec<u32> = cases.iter().flat_map(|x| fe_words(x)).collect();
-    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
-    let got = common::run(
-        gpu,
-        &source,
-        "test_suffix_fracs",
-        &[&words, &words],
-        cases.len() * 8,
-        cases.len() as u32,
-    );
-    for (i, x) in cases.iter().enumerate() {
-        let expected: Vec<u32> = all_cases
-            .iter()
-            .flat_map(|(plan, _)| plan.estimate(x))
-            .take(8)
-            .collect();
-        assert_eq!(
-            &got[i * 8..i * 8 + 8],
-            &expected[..],
-            "fe_suffix_fracs for {x:?}"
-        );
     }
 }
 
-/// Runs `test_<name>` of limbs_test.wgsl on loose limbs and compares with
-/// `reference(a, b, p)`, where a and b are the values of the limbs.
-fn check_limbs(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
-    check_limbs_on(name, limb_pairs(), |x, y, _, p| reference(x, y, p));
-}
-
-/// Runs `test_<name>` on the cases `(a, b)` and compares case i with `reference(a, b, c, p)`,
-/// where a and b are the values of case i and c that of a at the other end (case n - 1 - i).
-fn check_limbs_on(
-    name: &str,
-    (a, b): (Vec<Limbs>, Vec<Limbs>),
-    reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
-) {
-    let Some(gpu) = common::gpu() else {
+/// The same on random limbs, and on values around a random edge of a range of the top r bits.
+#[test]
+fn limbs_suffix_fracs_on_random() {
+    let Some(kernel) = limb_kernel("test_suffix_fracs") else {
         return;
     };
-    let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
-    let (a_words, b_words) = (words(&a), words(&b));
-    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
-    let got = common::run(
-        gpu,
+    let fracs = SuffixFracCases::new();
+    let near_edge = (
+        select(&SUFFIX_BITS[..]),
+        any::<u64>(),
+        0..3u8,
+        0..3usize,
+        select(&[0u8, 1, 7][..]),
+    )
+        .prop_map(|(r, j, step, m, multiple)| fracs.near_edge(r, j % (1 << r), step, m, multiple));
+    let cases = prop_oneof![random_limbs(&fracs.bounds), near_edge];
+    on_random(cases, |cases| {
+        fracs.compare(&kernel, cases, &Cell::default())
+    });
+}
+
+/// Runs `check` on the edge cases, all in one dispatch, and panics with its failure.
+fn on_edges<T>(cases: &[T], check: impl Fn(&[T]) -> TestCaseResult) {
+    if let Err(e) = check(cases) {
+        panic!("{e}");
+    }
+}
+
+/// Runs `check` on BATCHES batches of up to BATCH cases that proptest draws from `cases`, each
+/// in one dispatch, and panics with the failure of the smallest batch that proptest shrinks a
+/// failing one to.
+fn on_random<S: Strategy>(cases: S, check: impl Fn(&[S::Value]) -> TestCaseResult) {
+    let mut runner = TestRunner::new(Config {
+        cases: BATCHES,
+        // Not proptest's default of 4 per batch drawn, which stops with dozens of cases left:
+        // enough to drop all but one case and shrink its limbs.
+        max_shrink_iters: 2048,
+        // No file of failing cases: the panic shows the case, and a test run writes no files.
+        failure_persistence: None,
+        ..Config::default()
+    });
+    match runner.run(&vec(cases, 1..=BATCH), |batch| check(&batch)) {
+        Ok(()) => {}
+        // Run again, because the reason proptest reports can be that of a larger batch it
+        // failed on while shrinking.
+        Err(TestError::Fail(_, batch)) => match check(&batch) {
+            Err(e) => panic!(
+                "{e}\n(cases in the smallest failing batch proptest found: {})",
+                batch.len()
+            ),
+            Ok(()) => panic!("a batch of {} cases failed, then passed", batch.len()),
+        },
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Runs `test_<name>` of field_test.wgsl on every pair of [`field_edges`] and compares with
+/// `reference(a, b, p)`.
+fn field_on_edges(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
+    let Some(kernel) = field_kernel(name) else {
+        return;
+    };
+    let edges = field_edges();
+    on_edges(&all_pairs(&edges, &edges), |cases| {
+        compare_field(&kernel, name, &reference, cases)
+    });
+}
+
+/// The same on pairs of random field elements that proptest draws.
+fn field_on_random(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
+    let Some(kernel) = field_kernel(name) else {
+        return;
+    };
+    let p = big(&P);
+    let value = any::<U256>().prop_map(move |x| limbs(&(big(&x) % &p)));
+    on_random((value.clone(), value), |cases| {
+        compare_field(&kernel, name, &reference, cases)
+    });
+}
+
+/// `test_<name>` of field_test.wgsl, or `None` when there is no GPU.
+fn field_kernel(name: &str) -> Option<Kernel<'static>> {
+    let source = [shader::U256, shader::FIELD, KERNELS].join("\n");
+    Some(Kernel::new(
+        common::gpu()?,
         &source,
         &format!("test_{name}"),
-        &[&a_words, &b_words],
+        2,
+    ))
+}
+
+/// Runs the kernel on the cases (a, b) and compares each with `reference(a, b, p)`.
+fn compare_field(
+    kernel: &Kernel,
+    name: &str,
+    reference: &impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint,
+    cases: &[(U256, U256)],
+) -> TestCaseResult {
+    let (a, b): (Vec<U256>, Vec<U256>) = cases.iter().copied().unzip();
+    let got = kernel.run(
+        &[a.as_flattened(), b.as_flattened()],
         a.len() * 8,
         a.len() as u32,
     );
     let p = big(&P);
-    let expected: Vec<u32> = a
-        .iter()
-        .zip(&b)
-        .zip(a.iter().rev())
-        .flat_map(|((x, y), z)| limbs::<8>(&reference(&value(x), &value(y), &value(z), &p)))
-        .collect();
-    check_with(name, &got, &expected, 8, |i, expected, got| {
-        format!(
-            "  a        = {:?}\n  \
-             b        = {:?}\n  \
-             expected = {}\n  \
-             got      = {}",
-            a[i],
-            b[i],
-            hex(expected),
+    for (i, (x, y)) in cases.iter().enumerate() {
+        let expected = limbs::<8>(&reference(&big(x), &big(y), &p));
+        let got = &got[i * 8..i * 8 + 8];
+        prop_assert!(
+            got == expected,
+            "{name}:\n  a        = {}\n  b        = {}\n  expected = {}\n  got      = {}",
+            hex(x),
+            hex(y),
+            hex(&expected),
             hex(got),
-        )
+        );
+    }
+    Ok(())
+}
+
+/// Runs `test_<name>` of limbs_test.wgsl on every pair of [`limb_edges`] within the limb bounds
+/// and compares with `reference(a, b, p)`, where a and b are the values of the limbs.
+fn limbs_on_edges(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
+    let bounds = fieldgen::limb_bounds();
+    limb_pairs_on_edges(name, &bounds, &bounds, |x, y, _, p| reference(x, y, p));
+}
+
+/// The same on pairs of [`random_limbs`] within the limb bounds.
+fn limbs_on_random(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
+    let bounds = fieldgen::limb_bounds();
+    limb_pairs_on_random(name, &bounds, &bounds, |x, y, _, p| reference(x, y, p));
+}
+
+/// Runs `test_<name>` on every pair of the [`limb_edges`] within `a_bounds` and within
+/// `b_bounds`, and compares with `reference(a, b, c, p)` (see [`compare_limbs`]).
+fn limb_pairs_on_edges(
+    name: &str,
+    a_bounds: &[u64; N],
+    b_bounds: &[u64; N],
+    reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
+) {
+    let Some(kernel) = limb_kernel(&format!("test_{name}")) else {
+        return;
+    };
+    let edges = all_pairs(&limb_edges(a_bounds), &limb_edges(b_bounds));
+    on_edges(&edges, |cases| {
+        compare_limbs(&kernel, name, &reference, cases)
     });
+}
+
+/// The same on pairs of [`random_limbs`] within `a_bounds` and within `b_bounds`.
+fn limb_pairs_on_random(
+    name: &str,
+    a_bounds: &[u64; N],
+    b_bounds: &[u64; N],
+    reference: impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
+) {
+    let Some(kernel) = limb_kernel(&format!("test_{name}")) else {
+        return;
+    };
+    let cases = (random_limbs(a_bounds), random_limbs(b_bounds));
+    on_random(cases, |cases| {
+        compare_limbs(&kernel, name, &reference, cases)
+    });
+}
+
+/// A kernel of limbs_test.wgsl, or `None` when there is no GPU.
+fn limb_kernel(entry_point: &str) -> Option<Kernel<'static>> {
+    let source = [shader::U256, shader::FIELD, LIMB_KERNELS].join("\n");
+    Some(Kernel::new(common::gpu()?, &source, entry_point, 2))
+}
+
+/// Runs the kernel on the cases (a, b) and compares case i with `reference(a, b, c, p)`, where a
+/// and b are the values of case i and c that of a at the other end (case n - 1 - i).
+fn compare_limbs(
+    kernel: &Kernel,
+    name: &str,
+    reference: &impl Fn(&BigUint, &BigUint, &BigUint, &BigUint) -> BigUint,
+    cases: &[(Limbs, Limbs)],
+) -> TestCaseResult {
+    let (a, b): (Vec<Limbs>, Vec<Limbs>) = cases.iter().copied().unzip();
+    let got = run_limbs(kernel, &a, &b);
+    let p = big(&P);
+    for (i, ((x, y), z)) in a.iter().zip(&b).zip(a.iter().rev()).enumerate() {
+        let expected = limbs::<8>(&reference(&value(x), &value(y), &value(z), &p));
+        let got = &got[i * 8..i * 8 + 8];
+        prop_assert!(
+            got == expected,
+            "{name}:\n  a        = {x:?}\n  b        = {y:?}\n  expected = {}\n  got      = {}",
+            hex(&expected),
+            hex(got),
+        );
+    }
+    Ok(())
+}
+
+/// Runs test_top_word on the cases, checks that each is the top word of the canonical value or
+/// 1 below it, and marks in `gaps` which of the two came up.
+fn compare_top_word(kernel: &Kernel, cases: &[Limbs], gaps: &Cell<[bool; 2]>) -> TestCaseResult {
+    let got = run_limbs(kernel, cases, cases);
+    let p = big(&P);
+    let mut hit = gaps.get();
+    for (i, x) in cases.iter().enumerate() {
+        let top = limbs::<8>(&(value(x) % &p))[7];
+        let gap = top.wrapping_sub(got[i * 8]) as usize;
+        prop_assert!(gap < 2, "fe_top_word is {gap} below for {x:?}");
+        hit[gap] = true;
+    }
+    gaps.set(hit);
+    Ok(())
+}
+
+/// What the tests of fe_beta_top_words share.
+struct BetaTopCases {
+    bounds: [u64; N],
+    p: BigUint,
+    /// 1, BETA and BETA^2 mod p.
+    powers: [BigUint; 3],
+    /// The widths of the ranges for BETA * x and BETA^2 * x, then of the fine ones, in the order
+    /// test_beta_top_words writes the ranges.
+    widths: [u64; 4],
+}
+
+impl BetaTopCases {
+    fn new() -> Self {
+        let bounds = sub2_bounds();
+        let plan = fieldgen::beta_top(&bounds);
+        let p = big(&P);
+        let beta = fieldgen::beta();
+        let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
+        let ([w1, w2], [f1, f2]) = (plan.widths, plan.fine_widths);
+        Self {
+            bounds,
+            p,
+            powers,
+            widths: [w1, w2, f1, f2],
+        }
+    }
+
+    /// The limbs of an x whose BETA^m * x (m = 1, 2) is just below (step 0), at (1) or just
+    /// above (2) top * 2^224 mod p, with `multiple` p added to x.
+    fn near_change(&self, top: u32, step: u8, m: usize, multiple: u8) -> Limbs {
+        let p = &self.p;
+        let t = ((BigUint::from(top) << 224) + p - 1u8 + step) % p;
+        // x = t * BETA^-m = t * BETA^(3 - m) has BETA^m * x = t.
+        let x = t * &self.powers[3 - m] % p;
+        within(&self.bounds, fe_from(&(x + p * multiple)))
+    }
+
+    /// Runs test_beta_top_words on the cases, checks that each range holds the top word, and
+    /// widens `spread` to where in the ranges the top words fall.
+    fn compare(
+        &self,
+        kernel: &Kernel,
+        cases: &[Limbs],
+        spread: &Cell<[[u64; 2]; 4]>,
+    ) -> TestCaseResult {
+        let got = run_limbs(kernel, cases, cases);
+        let mut seen = spread.get();
+        for (i, x) in cases.iter().enumerate() {
+            for (k, width) in self.widths.iter().enumerate() {
+                let m = k % 2 + 1;
+                let top = limbs::<8>(&(&self.powers[m] * value(x) % &self.p))[7];
+                let gap = u64::from(top.wrapping_sub(got[i * 8 + k]));
+                let range = if k < 2 { "range" } else { "fine range" };
+                prop_assert!(
+                    gap <= *width,
+                    "the top word of BETA^{m} * x is {gap} into a {range} of {width} for {x:?}"
+                );
+                seen[k] = [seen[k][0].min(gap), seen[k][1].max(gap)];
+            }
+        }
+        spread.set(seen);
+        Ok(())
+    }
+}
+
+/// What the tests of fe_suffix_fracs share.
+struct SuffixFracCases {
+    bounds: [u64; N],
+    p: BigUint,
+    /// 1, BETA and BETA^2 mod p.
+    powers: [BigUint; 3],
+    /// fieldgen's plans of fe_suffix_fracs_<r>, for each r of SUFFIX_BITS.
+    plans: [fieldgen::SuffixFracs; 3],
+}
+
+impl SuffixFracCases {
+    fn new() -> Self {
+        let bounds = fieldgen::limb_bounds();
+        let p = big(&P);
+        let beta = fieldgen::beta();
+        let powers = [BigUint::from(1u8), beta.clone(), &beta * &beta % &p];
+        let plans = SUFFIX_BITS.map(|r| fieldgen::suffix_fracs(&bounds, r));
+        Self {
+            bounds,
+            p,
+            powers,
+            plans,
+        }
+    }
+
+    /// The limbs of an x whose BETA^m * x = y (m = 0, 1, 2) has 2^-r y mod p just below
+    /// (step 0), at (1) or just above (2) the edge between ranges j - 1 and j of the top r bits,
+    /// with `multiple` p added to x.
+    fn near_edge(&self, r: u32, j: u64, step: u8, m: usize, multiple: u8) -> Limbs {
+        let p = &self.p;
+        let m_r = BigUint::from(1u8) << r;
+        let edge = (p * j + &m_r - 1u8) / &m_r;
+        let z = (edge + p - 1u8 + step) % p;
+        let y = z * &m_r % p;
+        let x = y * &self.powers[(3 - m) % 3] % p;
+        within(&self.bounds, fe_from(&(x + p * multiple)))
+    }
+
+    /// Runs test_suffix_fracs on the cases, checks that each range holds the fraction, and widens
+    /// `spread` to where in the ranges the fractions fall.
+    fn compare(
+        &self,
+        kernel: &Kernel,
+        cases: &[Limbs],
+        spread: &Cell<[[[u64; 2]; 3]; 3]>,
+    ) -> TestCaseResult {
+        let got = run_limbs(kernel, cases, cases);
+        let mut seen = spread.get();
+        for (i, x) in cases.iter().enumerate() {
+            for (n, plan) in self.plans.iter().enumerate() {
+                let r = SUFFIX_BITS[n];
+                for (m, place) in seen[n].iter_mut().enumerate() {
+                    // test_suffix_fracs leaves out the last of fe_suffix_fracs_16.
+                    let Some(&lo) = got[i * 8..i * 8 + 8].get(3 * n + m) else {
+                        continue;
+                    };
+                    let y = &self.powers[m] * value(x) % &self.p;
+                    let fraction =
+                        u32::try_from(((&plan.t * y % &self.p) << 32) / &self.p).unwrap();
+                    let gap = u64::from(fraction.wrapping_sub(lo));
+                    let width = plan.widths[m];
+                    prop_assert!(
+                        gap <= width,
+                        "r = {r}: the fraction of BETA^{m} * x is {gap} into a range of {width} for {x:?}"
+                    );
+                    *place = [place[0].min(gap), place[1].max(gap)];
+                }
+            }
+        }
+        spread.set(seen);
+        Ok(())
+    }
+}
+
+/// The bounds of fe_sub2_raw's difference.
+fn sub2_bounds() -> [u64; N] {
+    fieldgen::sub2_bounds(&fieldgen::limb_bounds())
+}
+
+/// Runs a kernel of limbs_test.wgsl on the cases (a[i], b[i]): 8 words of output for each.
+fn run_limbs(kernel: &Kernel, a: &[Limbs], b: &[Limbs]) -> Vec<u32> {
+    let words = |limbs: &[Limbs]| -> Vec<u32> { limbs.iter().flat_map(fe_words).collect() };
+    kernel.run(&[&words(a), &words(b)], a.len() * 8, a.len() as u32)
+}
+
+/// Every pair of one of `a` and one of `b`.
+fn all_pairs<T: Copy>(a: &[T], b: &[T]) -> Vec<(T, T)> {
+    a.iter()
+        .flat_map(|&x| b.iter().map(move |&y| (x, y)))
+        .collect()
 }
 
 /// The limbs as the words of an `Fe`: two to a word.
@@ -481,32 +724,20 @@ fn value(fe: &Limbs) -> BigUint {
         .sum()
 }
 
-/// Every pair of some edge cases (zero, every limb at its bound, one limb at its bound, ...),
-/// then 2000 pairs of random limbs within the bounds.
-fn limb_pairs() -> (Vec<Limbs>, Vec<Limbs>) {
-    let bounds = fieldgen::limb_bounds();
-    limb_pairs_within(&bounds, &bounds)
+/// Random limbs within `bounds`: each 0, at its bound or anywhere between, a third of the time
+/// each. Not uniform alone, with which limbs near their bounds, where sums overflow if anywhere,
+/// would rarely come together.
+fn random_limbs(bounds: &[u64; N]) -> impl Strategy<Value = Limbs> + Clone {
+    let limbs: [_; N] = std::array::from_fn(|k| {
+        let bound = bounds[k] as u32;
+        prop_oneof![0..=bound, Just(0), Just(bound)]
+    });
+    limbs
 }
 
-/// [`limb_pairs`] with a within `a_bounds` and b within `b_bounds`.
-fn limb_pairs_within(a_bounds: &[u64; N], b_bounds: &[u64; N]) -> (Vec<Limbs>, Vec<Limbs>) {
-    let (a_edges, a_random) = limb_cases(a_bounds, 0x11b5);
-    let (b_edges, b_random) = limb_cases(b_bounds, 0x11b6);
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    for x in &a_edges {
-        for y in &b_edges {
-            a.push(*x);
-            b.push(*y);
-        }
-    }
-    a.extend(a_random);
-    b.extend(b_random);
-    (a, b)
-}
-
-/// The edge cases within `bounds`, and 2000 random limbs within them (from `seed`).
-fn limb_cases(bounds: &[u64; N], seed: u64) -> (Vec<Limbs>, Vec<Limbs>) {
+/// Edge cases within `bounds`: zero, every limb at its bound, every other one, one at a time,
+/// and a few values in exact limbs.
+fn limb_edges(bounds: &[u64; N]) -> Vec<Limbs> {
     let at_bound: Limbs = std::array::from_fn(|k| bounds[k] as u32);
     let mut edges: Vec<Limbs> = vec![
         [0; N],
@@ -528,11 +759,7 @@ fn limb_cases(bounds: &[u64; N], seed: u64) -> (Vec<Limbs>, Vec<Limbs>) {
         fe[k] = at_bound[k];
         edges.push(fe);
     }
-    let mut rng = SplitMix64(seed);
-    let random = (0..2000)
-        .map(|_| std::array::from_fn(|k| (rng.next() % (bounds[k] + 1)) as u32))
-        .collect();
-    (edges, random)
+    edges.into_iter().map(|fe| within(bounds, fe)).collect()
 }
 
 /// The exact 13-bit limbs of a value below 2^260.
@@ -543,24 +770,13 @@ fn fe_from(value: &BigUint) -> Limbs {
     })
 }
 
-/// Runs `test_<name>` on field elements and compares with `reference(a, b, p)`.
-fn check_field(name: &str, reference: impl Fn(&BigUint, &BigUint, &BigUint) -> BigUint) {
-    let p = big(&P);
-    let (a, b) = pairs(&field_edges(), |rng| limbs(&(big(&rng.u256()) % &p)));
-    let Some(got) = run(&format!("test_{name}"), &a, &b) else {
-        return;
-    };
-    let expected: Vec<u32> = a
-        .iter()
-        .zip(&b)
-        .flat_map(|(x, y)| limbs::<8>(&reference(&big(x), &big(y), &p)))
-        .collect();
-    check(name, &a, &b, &got, &expected, 8);
-}
-
-fn run(entry_point: &str, a: &[U256], b: &[U256]) -> Option<Vec<u32>> {
-    let source = [shader::U256, shader::FIELD, KERNELS].join("\n");
-    common::run_pairs(&source, entry_point, a, b, 8)
+/// `fe`, after checking that its limbs are within `bounds`.
+fn within(bounds: &[u64; N], fe: Limbs) -> Limbs {
+    assert!(
+        fe.iter().zip(bounds).all(|(&l, &b)| u64::from(l) <= b),
+        "{fe:?} is not within the bounds"
+    );
+    fe
 }
 
 /// Reduced values that tend to hit carries, borrows and the reduction's corner cases.

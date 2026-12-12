@@ -1127,40 +1127,8 @@ pub fn beta_top(bounds: &[u64; N]) -> BetaTop {
     }
 }
 
-impl BetaTop {
-    /// fe_beta_top_words(a) for the limbs a, computed like the generated WGSL.
-    pub fn estimate(&self, a: &[u32; N]) -> [u32; 2] {
-        let c0 = a
-            .iter()
-            .zip(&self.fractions)
-            .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)));
-        let top = (a[17] >> 3)
-            .wrapping_add(a[18] << 10)
-            .wrapping_add(a[19] << 23);
-        let w2 = self.widths[1] as u32 - 1;
-        [c0.wrapping_sub(1), (!top.wrapping_add(c0)).wrapping_sub(w2)]
-    }
-
-    /// fe_beta_top_words_fine(a) for the limbs a, computed like the generated WGSL.
-    pub fn estimate_fine(&self, a: &[u32; N]) -> [u32; 2] {
-        let c0 = a
-            .iter()
-            .zip(&self.fractions)
-            .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)));
-        let c1 = a
-            .iter()
-            .zip(&self.fine)
-            .fold(0u32, |s, (&l, &h)| s.wrapping_add((l * h as u32) >> 16));
-        let s = c0.wrapping_add(c1);
-        let top = (a[17] >> 3)
-            .wrapping_add(a[18] << 10)
-            .wrapping_add(a[19] << 23);
-        let w2 = self.fine_widths[1] as u32 - 1;
-        [s.wrapping_sub(1), (!top.wrapping_add(s)).wrapping_sub(w2)]
-    }
-}
-
-/// The same dot product as BetaTop::estimate, with no need to extract the low halves.
+/// The dot product of the limbs and `fractions` that fe_beta_top_words takes, with no need to
+/// extract the low halves.
 /// For a packed word w = l + 2^16 h, use w F + h (G - 2^16 F) = l F + h G mod 2^32.
 /// This transformation applies only to the wrapping sum, before any right shifts.
 fn beta_dot(fractions: &[u64; N]) -> String {
@@ -1289,22 +1257,6 @@ pub fn suffix_fracs(bounds: &[u64; N], r: u32) -> SuffixFracs {
         t,
         fractions,
         widths: [floor(&e0), floor(&e1), ceil],
-    }
-}
-
-impl SuffixFracs {
-    /// fe_suffix_fracs_<r>(a) for the limbs a, computed like the generated WGSL.
-    pub fn estimate(&self, a: &[u32; N]) -> [u32; 3] {
-        let sum = |fractions: &[u64; N]| {
-            a.iter()
-                .zip(fractions)
-                .fold(0u32, |s, (&l, &f)| s.wrapping_add(l.wrapping_mul(f as u32)))
-        };
-        let (s0, s1) = (sum(&self.fractions[0]), sum(&self.fractions[1]));
-        let s2 = 0u32
-            .wrapping_sub(s0.wrapping_add(s1))
-            .wrapping_sub(self.widths[2] as u32);
-        [s0, s1, s2]
     }
 }
 
