@@ -329,10 +329,6 @@ fn limbs_suffix_fracs_on_edges() {
     for (n, plan) in fracs.plans.iter().enumerate() {
         let r = SUFFIX_BITS[n];
         for (m, [low, high]) in spread.get()[n].iter().enumerate() {
-            // test_suffix_fracs leaves out the last of fe_suffix_fracs_16.
-            if *low == u64::MAX {
-                continue;
-            }
             let width = plan.widths[m];
             assert!(
                 high - low >= width / 2,
@@ -665,16 +661,14 @@ impl SuffixFracCases {
         cases: &[Limbs],
         spread: &Cell<[[[u64; 2]; 3]; 3]>,
     ) -> TestCaseResult {
-        let got = run_limbs(kernel, cases, cases);
+        let words: Vec<u32> = cases.iter().flat_map(fe_words).collect();
+        let got = kernel.run(&[&words, &words], cases.len() * 9, cases.len() as u32);
         let mut seen = spread.get();
         for (i, x) in cases.iter().enumerate() {
             for (n, plan) in self.plans.iter().enumerate() {
                 let r = SUFFIX_BITS[n];
                 for (m, place) in seen[n].iter_mut().enumerate() {
-                    // test_suffix_fracs leaves out the last of fe_suffix_fracs_16.
-                    let Some(&lo) = got[i * 8..i * 8 + 8].get(3 * n + m) else {
-                        continue;
-                    };
+                    let lo = got[i * 9 + 3 * n + m];
                     let y = &self.powers[m] * value(x) % &self.p;
                     let fraction =
                         u32::try_from(((&plan.t * y % &self.p) << 32) / &self.p).unwrap();

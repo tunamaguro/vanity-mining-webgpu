@@ -98,7 +98,8 @@ fn gpu_matcher_reports_every_power_across_boundaries() {
 }
 
 /// Suffixes of 8 or more characters: the kernel rules keys out from x's low bits before the
-/// multiplication by BETA (fe_suffix_fracs). Taken from keys in the range, so that they match.
+/// multiplication by BETA (fe_suffix_fracs), with each number of low bits it has, on keys under
+/// each power (a, b and c). Taken from keys in the range, so that they match.
 #[test]
 fn long_suffixes() {
     let Some(gpu) = common::gpu() else {
@@ -110,6 +111,7 @@ fn long_suffixes() {
         (vec![tail(&a, 9)], 11),
         (vec![tail(&b, 10), tail(&c, 8)], 6),
         (vec![tail(&c, 12), tail(&a, 11), tail(&b, 9)], 11),
+        (vec![tail(&c, 10)], 16),
     ] {
         let groups: Vec<&str> = groups.iter().map(String::as_str).collect();
         let wgsl = vanity_core::matcher::wgsl(&patterns(&groups));
