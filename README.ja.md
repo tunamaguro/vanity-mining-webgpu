@@ -55,7 +55,7 @@ Options:
   -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
   -n, --count <N>        Stop after N keys (default 1)
       --threads <N>      GPU threads, each walking its own run of keys (default 65536)
-      --batch <N>        Batch size of the GPU search, 1 to 1024. A larger batch takes fewer
+      --batch <N>        Batch size of the GPU search, 1 to 512. A larger batch takes fewer
                          operations per key but more GPU memory per thread. Without this
                          option the search uses 32, and if it is expected to take more than
                          five minutes, it tries larger batches and keeps the fastest

@@ -83,9 +83,26 @@ var<private> has_lane: bool;
 @group(0) @binding(1) var<uniform> params: Params;
 // Binding 2 is the checksum table, declared by the matcher if the patterns need it.
 @group(0) @binding(3) var<storage, read_write> hits: Hits;
-// Binding 4 is the table, table[0] = KEYS G and table[j] = j G for j = 1..HALF, in Fe limbs.
-// search.rs declares it with `fn table_x(j: u32) -> Fe` and `fn table_point(j: u32) -> FePoint`:
-// as a uniform buffer when it fits (TABLE_UNIFORM in search.rs), else as a storage buffer.
+// table[0] = KEYS G, and table[j] = j G for j = 1..HALF, in Fe limbs. Every thread of a
+// workgroup reads the same entry at the same time, which is what uniform buffers are made for.
+// Their arrays need elements aligned to 16 bytes, so each FePoint is 5 vec4 here (the same
+// bytes as an FePoint). 64 KiB is the most every device can bind as one, which is why
+// search.rs keeps the batch at 512 or below.
+@group(0) @binding(4) var<uniform> table: array<array<vec4<u32>, 5>, BATCH>;
+
+fn table_x(j: u32) -> Fe {
+    let a = table[j][0];
+    let b = table[j][1];
+    let c = table[j][2];
+    return Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y);
+}
+
+fn table_point(j: u32) -> FePoint {
+    let c = table[j][2];
+    let d = table[j][3];
+    let e = table[j][4];
+    return FePoint(table_x(j), Fe(c.z, c.w, d.x, d.y, d.z, d.w, e.x, e.y, e.z, e.w));
+}
 
 fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
     let slot = atomicAdd(&hits.count, 1u);
