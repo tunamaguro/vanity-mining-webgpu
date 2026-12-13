@@ -86,6 +86,21 @@ There is one exception. The 52nd character after `npub1` comes from the last bit
 
 Conditions can be combined with AND and OR. On the command line, all conditions inside one `--pattern`, separated by commas, must hold (AND), and with several `--pattern` options a key matches if it satisfies any one of them (OR). `--prefix`, `--suffix` and `--contains` are shorthands for a `--pattern` with a single condition. The web version follows the same rule: AND within a group, OR between groups.
 
+## Speed
+
+Compared with other npub search tools on one PC (RTX 4080, Intel UHD 770, Core i7-13700K, WSL2 on Windows 11). Each value is a single run on 2026-12-13: the keys per second the tool itself reports, counted from its start. nostr-vanity ran for 60 seconds with its default settings, the others for about 30.
+
+| Tool | Hardware | Pattern | Speed (keys/s) |
+|---|---|---|---|
+| nostr-vanity | RTX 4080 (Vulkan over Direct3D 12) | prefix `zzzzzzzzz` | 24.2 G |
+| nostr-vanity | Intel UHD 770 (Vulkan over Direct3D 12) | prefix `zzzzzzzzz` | 196.0 M |
+| nostr-vanity | Core i7-13700K (Vulkan, llvmpipe) | prefix `zzzzzzzzz` | 596.2 M |
+| [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | prefix `zzzzzzzzz` | 179.5 M |
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 threads) | suffix `zzzz` | 0.831 M |
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 threads) | prefix `zzzzz` | 0.814 M |
+
+rana shows its speed only when it finds a match, and with a prefix it reports only the first match, so it was measured with short patterns.
+
 ## Key safety
 
 Every key found is computed again on the CPU and checked against the patterns before it is shown.
