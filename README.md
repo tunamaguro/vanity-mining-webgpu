@@ -86,11 +86,17 @@ There is one exception. The 52nd character after `npub1` comes from the last bit
 
 Conditions can be combined with AND and OR. On the command line, all conditions inside one `--pattern`, separated by commas, must hold (AND), and with several `--pattern` options a key matches if it satisfies any one of them (OR). `--prefix`, `--suffix` and `--contains` are shorthands for a `--pattern` with a single condition. The web version follows the same rule: AND within a group, OR between groups.
 
-## Key safety
+## Performance benchmark
 
-Every key found is computed again on the CPU and checked against the patterns before it is shown.
+Speed comparison when run on WSL2. The patterns were prefix `zzzzzzzzz`, suffix `zszzzzzz` and contains `zzzzzzzz`.
 
-When searching for several keys, the search starts over from fresh randomness after each key it finds. Continuing from the same starting point might look faster, but the keys found that way are too close to each other. Every key found from a starting point k has the form λ^a·(k + d) (a is 0, 1 or 2, and λ is the constant that goes with the secp256k1 endomorphism), and the values of d for any two keys differ by less than 2^85. If one of the secret keys leaks, the other can be recovered with about 3×2^43 steps of work.
+| Tool | Hardware | prefix [keys/s] | suffix [keys/s] | contains [keys/s] |
+|---|---|---|---|---|
+| nostr-vanity | RTX 4080 (Vulkan, Dozen) | 24.2 G | 20.7 G | 16.5 G |
+| nostr-vanity | Intel UHD 770 (Vulkan, Dozen) | 196.0 M | 126.6 M | 189.3 M |
+| nostr-vanity | Core i7-13700K (Vulkan, llvmpipe) | 596.2 M | 477.5 M | 431.5 M |
+| [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | 180.1 M | 177.4 M | — |
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K | 0.814 M | 0.831 M | — |
 
 ## Development
 

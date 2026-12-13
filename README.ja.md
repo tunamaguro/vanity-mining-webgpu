@@ -84,11 +84,17 @@ Examples:
 
 条件は AND と OR で組み合わせられます。コマンドラインでは、1 つの `--pattern` の中にカンマ区切りで並べた条件がすべて成り立つ必要があり (AND)、`--pattern` を複数並べると、どれか 1 つに当てはまれば一致です (OR)。`--prefix`・`--suffix`・`--contains` は、条件を 1 つだけ持つ `--pattern` の省略形です。Web 版でも、グループの中が AND、グループ同士が OR という同じ規則です。
 
-## 鍵の安全性
+## パフォーマンスベンチマーク
 
-見つかった鍵は、表示する前に CPU で計算し直して、パターンに一致することを確かめています。
+WSL2上で実行した際の速度比較です。 パターンは prefix `zzzzzzzzz`、suffix `zszzzzzz`、contains `zzzzzzzz` を使いました。
 
-複数の鍵を探すとき、1 つ見つけるたびに新しい乱数から探し直します。同じ出発点から探し続けたほうが速そうに見えますが、そうして見つかった鍵どうしは近すぎます。同じ出発点 k から見つかる鍵はどれも λ^a·(k + d) の形 (a は 0・1・2 のどれか、λ は secp256k1 の自己準同型に対応する定数) をしていて、2 つの鍵の d の差は 2^85 未満だからです。片方の秘密鍵が漏れると、もう片方は約 3×2^43 回の計算で求まってしまいます。
+| ツール | 使ったハード | prefix[keys/s] | suffix[keys/s]| contains[keys/s]|
+|---|---|---|---|---|
+| nostr-vanity | RTX 4080 (Vulkan、Dozen) | 24.2 G | 20.7 G | 16.5 G |
+| nostr-vanity | Intel UHD 770 (Vulkan、Dozen) | 196.0 M | 126.6 M | 189.3 M |
+| nostr-vanity | Core i7-13700K (Vulkan、llvmpipe) | 596.2 M | 477.5 M | 431.5 M |
+| [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | 180.1 M | 177.4 M | — |
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K | 0.814 M | 0.831 M | — |
 
 ## 開発
 
