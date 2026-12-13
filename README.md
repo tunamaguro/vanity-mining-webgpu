@@ -86,9 +86,9 @@ There is one exception. The 52nd character after `npub1` comes from the last bit
 
 Conditions can be combined with AND and OR. On the command line, all conditions inside one `--pattern`, separated by commas, must hold (AND), and with several `--pattern` options a key matches if it satisfies any one of them (OR). `--prefix`, `--suffix` and `--contains` are shorthands for a `--pattern` with a single condition. The web version follows the same rule: AND within a group, OR between groups.
 
-## Speed
+## Performance benchmark
 
-Compared with other npub search tools on one PC (RTX 4080, Intel UHD 770, Core i7-13700K, WSL2 on Windows 11). Each value is a single run on 2026-12-13: the keys per second the tool itself reports, counted from its start. nostr-vanity ran for 60 seconds with its default settings. The other tools ran for about 30 seconds each, and the table shows the fastest setting tried.
+Compared with other npub search tools under WSL2 (2026-12-13). Each value is the keys per second the tool itself reports: nostr-vanity with its default settings, the other tools with the fastest setting tried.
 
 | Tool | Hardware | prefix | suffix | contains |
 |---|---|---|---|---|
