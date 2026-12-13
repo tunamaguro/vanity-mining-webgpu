@@ -90,15 +90,15 @@ Conditions can be combined with AND and OR. On the command line, all conditions 
 
 Compared with other npub search tools on one PC (RTX 4080, Intel UHD 770, Core i7-13700K, WSL2 on Windows 11). Each value is a single run on 2026-12-13: the keys per second the tool itself reports, counted from its start. nostr-vanity ran for 60 seconds with its default settings. The other tools ran for about 30 seconds each, and the table shows the fastest setting tried.
 
-| Tool | Hardware | Pattern | Speed (keys/s) |
-|---|---|---|---|
-| nostr-vanity | RTX 4080 (Vulkan over Direct3D 12) | prefix `zzzzzzzzz` | 24.2 G |
-| nostr-vanity | Intel UHD 770 (Vulkan over Direct3D 12) | prefix `zzzzzzzzz` | 196.0 M |
-| nostr-vanity | Core i7-13700K (Vulkan, llvmpipe) | prefix `zzzzzzzzz` | 596.2 M |
-| [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | prefix `zzzzzzzzz` | 180.1 M |
-| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 threads) | suffix `zzzz` | 0.831 M |
+| Tool | Hardware | prefix | suffix | contains |
+|---|---|---|---|---|
+| nostr-vanity | RTX 4080 (Vulkan over Direct3D 12) | 24.2 G | 20.7 G | 16.5 G |
+| nostr-vanity | Intel UHD 770 (Vulkan over Direct3D 12) | 196.0 M | 126.6 M | 189.3 M |
+| nostr-vanity | Core i7-13700K (Vulkan, llvmpipe) | 596.2 M | 477.5 M | 431.5 M |
+| [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | 180.1 M | 177.4 M | — |
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 threads) | 0.814 M | 0.831 M | — |
 
-rummage was built with 512 blocks (its default) and with 1520 (20 times the SM count, as its docs suggest); the faster 1520 is shown. rana shows its speed only when it finds a match, so it was measured with a short pattern. With a prefix it was slower, at 0.814 M.
+Values are in keys/s, and — marks a pattern the tool does not support. The patterns were prefix `zzzzzzzzz`, suffix `zszzzzzz` and contains `zzzzzzzz`. rana shows its speed only when it finds a match, so it was measured with prefix `zzzzz` and suffix `zzzz`. rummage was built with 512 blocks (its default) and with 1520 (20 times the SM count, as its docs suggest); 1520 was faster for prefix, 512 for suffix.
 
 ## Key safety
 
