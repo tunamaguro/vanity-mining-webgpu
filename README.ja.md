@@ -86,23 +86,15 @@ Examples:
 
 ## パフォーマンスベンチマーク
 
-WSL2 上で、npub を探すほかのツールと比べました (2026-12-13)。値は各ツールが表示する 1 秒あたりの鍵の数で、nostr-vanity は既定の設定、ほかのツールは試した設定のうち最も速かったものです。
+WSL2上で実行した際の速度比較です。 パターンは prefix `zzzzzzzzz`、suffix `zszzzzzz`、contains `zzzzzzzz` を使いました。
 
-| ツール | 使ったハード | prefix | suffix | contains |
+| ツール | 使ったハード | prefix[keys/s] | suffix[keys/s]| contains[keys/s]|
 |---|---|---|---|---|
-| nostr-vanity | RTX 4080 (Vulkan、Direct3D 12 経由) | 24.2 G | 20.7 G | 16.5 G |
-| nostr-vanity | Intel UHD 770 (Vulkan、Direct3D 12 経由) | 196.0 M | 126.6 M | 189.3 M |
+| nostr-vanity | RTX 4080 (Vulkan、Dozen) | 24.2 G | 20.7 G | 16.5 G |
+| nostr-vanity | Intel UHD 770 (Vulkan、Dozen) | 196.0 M | 126.6 M | 189.3 M |
 | nostr-vanity | Core i7-13700K (Vulkan、llvmpipe) | 596.2 M | 477.5 M | 431.5 M |
 | [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | 180.1 M | 177.4 M | — |
-| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 スレッド) | 0.814 M | 0.831 M | — |
-
-単位は keys/s で、— はそのツールが対応していないパターンです。パターンは prefix `zzzzzzzzz`、suffix `zszzzzzz`、contains `zzzzzzzz` を使いました。rana は一致したときにしか速さを表示しないので、prefix `zzzzz` と suffix `zzzz` で測りました。rummage はブロック数を 512 (既定) と 1520 (ドキュメントが勧める SM 数の 20 倍) の 2 通りでビルドしました。速かったのは prefix では 1520、suffix では 512 です。
-
-## 鍵の安全性
-
-見つかった鍵は、表示する前に CPU で計算し直して、パターンに一致することを確かめています。
-
-複数の鍵を探すとき、1 つ見つけるたびに新しい乱数から探し直します。同じ出発点から探し続けたほうが速そうに見えますが、そうして見つかった鍵どうしは近すぎます。同じ出発点 k から見つかる鍵はどれも λ^a·(k + d) の形 (a は 0・1・2 のどれか、λ は secp256k1 の自己準同型に対応する定数) をしていて、2 つの鍵の d の差は 2^85 未満だからです。片方の秘密鍵が漏れると、もう片方は約 3×2^43 回の計算で求まってしまいます。
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K | 0.814 M | 0.831 M | — |
 
 ## 開発
 

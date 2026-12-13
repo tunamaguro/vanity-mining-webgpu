@@ -88,23 +88,15 @@ Conditions can be combined with AND and OR. On the command line, all conditions 
 
 ## Performance benchmark
 
-Compared with other npub search tools under WSL2 (2026-12-13). Each value is the keys per second the tool itself reports: nostr-vanity with its default settings, the other tools with the fastest setting tried.
+Speed comparison when run on WSL2. The patterns were prefix `zzzzzzzzz`, suffix `zszzzzzz` and contains `zzzzzzzz`.
 
-| Tool | Hardware | prefix | suffix | contains |
+| Tool | Hardware | prefix [keys/s] | suffix [keys/s] | contains [keys/s] |
 |---|---|---|---|---|
-| nostr-vanity | RTX 4080 (Vulkan over Direct3D 12) | 24.2 G | 20.7 G | 16.5 G |
-| nostr-vanity | Intel UHD 770 (Vulkan over Direct3D 12) | 196.0 M | 126.6 M | 189.3 M |
+| nostr-vanity | RTX 4080 (Vulkan, Dozen) | 24.2 G | 20.7 G | 16.5 G |
+| nostr-vanity | Intel UHD 770 (Vulkan, Dozen) | 196.0 M | 126.6 M | 189.3 M |
 | nostr-vanity | Core i7-13700K (Vulkan, llvmpipe) | 596.2 M | 477.5 M | 431.5 M |
 | [rummage](https://github.com/rossbates/rummage) (7cc3f73) | RTX 4080 (CUDA) | 180.1 M | 177.4 M | — |
-| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K (24 threads) | 0.814 M | 0.831 M | — |
-
-Values are in keys/s, and — marks a pattern the tool does not support. The patterns were prefix `zzzzzzzzz`, suffix `zszzzzzz` and contains `zzzzzzzz`. rana shows its speed only when it finds a match, so it was measured with prefix `zzzzz` and suffix `zzzz`. rummage was built with 512 blocks (its default) and with 1520 (20 times the SM count, as its docs suggest); 1520 was faster for prefix, 512 for suffix.
-
-## Key safety
-
-Every key found is computed again on the CPU and checked against the patterns before it is shown.
-
-When searching for several keys, the search starts over from fresh randomness after each key it finds. Continuing from the same starting point might look faster, but the keys found that way are too close to each other. Every key found from a starting point k has the form λ^a·(k + d) (a is 0, 1 or 2, and λ is the constant that goes with the secp256k1 endomorphism), and the values of d for any two keys differ by less than 2^85. If one of the secret keys leaks, the other can be recovered with about 3×2^43 steps of work.
+| [rana](https://github.com/grunch/rana) 0.5.5 | Core i7-13700K | 0.814 M | 0.831 M | — |
 
 ## Development
 
