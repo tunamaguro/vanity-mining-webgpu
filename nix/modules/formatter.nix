@@ -10,6 +10,7 @@
         mdformat.enable = true;
         taplo.enable = true;
         nixfmt.enable = true;
+        wgslfmt.enable = true;
       };
     };
 }
