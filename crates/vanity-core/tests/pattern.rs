@@ -186,14 +186,19 @@ fn patterns(groups: &[impl AsRef<str>]) -> Patterns {
     Patterns::new(groups).unwrap()
 }
 
-/// Runs matching_group over the cases and compares with the CPU, and checks that may_match lets
-/// every matching case through.
+/// Runs matching_group over the cases and compares with the CPU, checks that first_tests and
+/// matching_group_after give the same, and that may_match lets every matching case through.
 fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
     let patterns = patterns(groups);
     let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
     let Some(got) = run(&xs, &patterns, "test_matching_group") else {
         return;
     };
+    let split = run(&xs, &patterns, "test_matching_group_split").unwrap();
+    assert_eq!(
+        split, got,
+        "first_tests and matching_group_after with {patterns} differ from matching_group"
+    );
     let may = run(&xs, &patterns, "test_may_match").unwrap();
     for (i, (&group, &bits)) in got.iter().zip(&may).enumerate() {
         assert!(

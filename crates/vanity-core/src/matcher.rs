@@ -120,6 +120,9 @@ fn needs_checksum_table(patterns: &Patterns) -> bool {
 /// - `NO_MATCH`
 /// - `fn matching_group(x: U256) -> u32`: the first group that holds for the npub of x (x
 ///   reduced mod p), or `NO_MATCH`
+/// - `fn first_tests(x: U256) -> u32` and `fn matching_group_after(x: U256, passed: u32) ->
+///   u32`: the same split in two, the first a quick test that rules out nearly every x (0 if no
+///   group holds), the second the rest of the match (see [`write_first_tests`])
 /// - `fn may_match(lo: u32, width: u32) -> bool`: false only if no group can hold for an x whose
 ///   top word (`x[7]`) is in `lo ..= lo + width` (mod 2^32). It only looks at the comparisons on
 ///   that word, so a short test rules out almost every key for a prefix of 7 or more
@@ -147,33 +150,59 @@ pub fn wgsl(patterns: &Patterns) -> String {
         let _ = writeln!(w, "fn load_checksum_table(local_index: u32) {{}}");
     }
 
-    let _ = writeln!(w, "fn matching_group(x: U256) -> u32 {{");
-    for i in 0..X_WORDS {
-        let _ = writeln!(w, "    let s{i} = x[{}];", X_WORDS - 1 - i);
-    }
-    if checksum {
-        let _ = writeln!(w, "    var s8 = 0u;");
-        let _ = writeln!(w, "    var s9 = 0u;");
-        let _ = writeln!(w, "    var have_checksum = false;");
-    }
-    for (g, group) in patterns.groups().iter().enumerate() {
-        let _ = writeln!(w, "    // {group}");
-        let _ = writeln!(w, "    {{");
-        let _ = writeln!(w, "        var holds = true;");
-        // Conditions with one place first: they are cheaper than contains.
-        let mut conditions: Vec<Vec<Vec<Compare>>> =
-            group.conditions().iter().map(places).collect();
-        conditions.sort_by_key(Vec::len);
-        for places in conditions {
-            write_condition(w, &places);
+    // Each group's conditions, those with one place first: they are cheaper than contains.
+    let groups: Vec<Vec<Vec<Vec<Compare>>>> = patterns
+        .groups()
+        .iter()
+        .map(|group| {
+            let mut conditions: Vec<Vec<Vec<Compare>>> =
+                group.conditions().iter().map(places).collect();
+            conditions.sort_by_key(Vec::len);
+            conditions
+        })
+        .collect();
+    let firsts: Vec<Option<String>> = groups
+        .iter()
+        .enumerate()
+        .map(|(g, conditions)| {
+            if g < FIRST_TEST_GROUPS {
+                first_test(&conditions[0])
+            } else {
+                None
+            }
+        })
+        .collect();
+    write_first_tests(w, &firsts);
+    for after in [false, true] {
+        if after {
+            let _ = writeln!(w, "fn matching_group_after(x: U256, passed: u32) -> u32 {{");
+        } else {
+            let _ = writeln!(w, "fn matching_group(x: U256) -> u32 {{");
         }
-        let _ = writeln!(w, "        if holds {{");
-        let _ = writeln!(w, "            return {g}u;");
-        let _ = writeln!(w, "        }}");
-        let _ = writeln!(w, "    }}");
+        for i in 0..X_WORDS {
+            let _ = writeln!(w, "    let s{i} = x[{}];", X_WORDS - 1 - i);
+        }
+        if checksum {
+            let _ = writeln!(w, "    var s8 = 0u;");
+            let _ = writeln!(w, "    var s9 = 0u;");
+            let _ = writeln!(w, "    var have_checksum = false;");
+        }
+        for (g, (group, conditions)) in patterns.groups().iter().zip(&groups).enumerate() {
+            let _ = writeln!(w, "    // {group}");
+            let _ = writeln!(w, "    {{");
+            let _ = writeln!(w, "        var holds = true;");
+            for (c, places) in conditions.iter().enumerate() {
+                let skip = (after && c == 0 && firsts[g].is_some()).then_some(g);
+                write_condition(w, places, skip);
+            }
+            let _ = writeln!(w, "        if holds {{");
+            let _ = writeln!(w, "            return {g}u;");
+            let _ = writeln!(w, "        }}");
+            let _ = writeln!(w, "    }}");
+        }
+        let _ = writeln!(w, "    return NO_MATCH;");
+        let _ = writeln!(w, "}}");
     }
-    let _ = writeln!(w, "    return NO_MATCH;");
-    let _ = writeln!(w, "}}");
     write_may_match(w, patterns);
     write_may_match_low(w, patterns);
     out
@@ -440,8 +469,67 @@ fn write_may_match(w: &mut String, patterns: &Patterns) {
     let _ = writeln!(w, "}}");
 }
 
-/// Code that leaves `holds` true only if it was and one of `places` matches.
-fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
+/// Groups that get a bit of their own in `first_tests`: bit 31 stands for all the later ones,
+/// which have no first test.
+const FIRST_TEST_GROUPS: usize = 31;
+
+/// The first test of a condition that comes first in its group, as a WGSL bool on s0..s7, or
+/// `None` if it has none: the comparisons on x and the first step of checksum bits of a
+/// condition with one place, the gate of a contains. Every x the condition holds for passes it,
+/// and nearly every other x fails it.
+fn first_test(places: &[Vec<Compare>]) -> Option<String> {
+    match places {
+        [] => Some("false".to_string()),
+        [only] => {
+            let (x, checksum) = split(only);
+            let mut parts: Vec<String> = x.iter().map(|&c| format!("({})", all(&[c]))).collect();
+            if let Some(step) = checksum_steps(&checksum).first() {
+                parts.push(format!("({step})"));
+            }
+            (!parts.is_empty()).then(|| parts.join(" & "))
+        }
+        many => contains_gate(many).map(|gate| {
+            let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
+            parts.join(" | ")
+        }),
+    }
+}
+
+/// `fn first_tests(x: U256) -> u32`: bit g for group g (g < [`FIRST_TEST_GROUPS`]) set if x
+/// passes the first test of the group's first condition, or if there is none; bit 31 set if
+/// there is a later group. 0 means that no group holds. `matching_group_after(x, passed)` with
+/// `passed = first_tests(x)` is `matching_group(x)` without those first tests.
+///
+/// They are kept apart so that the check shaders can run the first tests of x, BETA * x and
+/// BETA^2 * x one after the other, and the rest only for those that pass, one at a time: in a
+/// loop over all three, a group of 32 threads (the RTX 4080's) runs the second step of a
+/// suffix's checksum bits for each of the three whenever one of its threads got past the first,
+/// which is most of the time.
+fn write_first_tests(w: &mut String, firsts: &[Option<String>]) {
+    let _ = writeln!(w, "fn first_tests(x: U256) -> u32 {{");
+    for i in 0..X_WORDS {
+        let _ = writeln!(w, "    let s{i} = x[{}];", X_WORDS - 1 - i);
+    }
+    let mut bits = Vec::new();
+    for (g, first) in firsts.iter().enumerate() {
+        let bit = 1u32 << g.min(FIRST_TEST_GROUPS);
+        bits.push(match first {
+            Some(test) => format!("select(0u, {bit:#x}u, {test})"),
+            None => format!("{bit:#x}u"),
+        });
+    }
+    if bits.is_empty() {
+        bits.push("0u".to_string());
+    }
+    let _ = writeln!(w, "    return {};", bits.join("\n        | "));
+    let _ = writeln!(w, "}}");
+}
+
+/// Code that leaves `holds` true only if it was and one of `places` matches. With `skip`, the
+/// condition comes first in group `skip`, and `passed` (see [`write_first_tests`]) says whether
+/// x passed its [`first_test`], which is not done again.
+fn write_condition(w: &mut String, places: &[Vec<Compare>], skip: Option<usize>) {
+    let passed = skip.map(|g| format!("((passed >> {g}u) & 1u) != 0u"));
     let _ = writeln!(w, "        if holds {{");
     match places {
         // Cannot match anywhere (a contains whose every place is impossible).
@@ -450,8 +538,14 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
         }
         [only] => {
             let (x, checksum) = split(only);
-            let _ = writeln!(w, "            holds = {};", all(&x));
-            write_checksum_bits(w, "            ", &checksum);
+            let steps = checksum_steps(&checksum);
+            if let Some(passed) = &passed {
+                let _ = writeln!(w, "            holds = {passed};");
+                write_checksum_steps(w, "            ", &steps[1.min(steps.len())..]);
+            } else {
+                let _ = writeln!(w, "            holds = {};", all(&x));
+                write_checksum_steps(w, "            ", &steps);
+            }
         }
         many => {
             // First rule out as many places as possible using x alone. Only the full
@@ -460,7 +554,11 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>]) {
             // (None if some place is all checksum: the gate could not rule anything out.)
             if let Some(gate) = &gate {
                 let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
-                let _ = writeln!(w, "            if !({}) {{", parts.join(" | "));
+                let failed = match &passed {
+                    Some(passed) => format!("!({passed})"),
+                    None => format!("!({})", parts.join(" | ")),
+                };
+                let _ = writeln!(w, "            if {failed} {{");
                 let _ = writeln!(w, "                holds = false;");
                 let _ = writeln!(w, "            }}");
                 let _ = writeln!(w, "            if holds {{");
@@ -539,10 +637,19 @@ fn all(compares: &[Compare]) -> String {
     parts.join(" && ")
 }
 
-/// Checksum bits a check looks at in one step of [`write_checksum_bits`].
+/// Checksum bits a check looks at in one step of [`checksum_steps`].
 const CHECKSUM_BITS_PER_STEP: usize = 4;
 
-/// Code that leaves `holds` true only if it was and the checksum bits that `compares` (on
+/// Code that leaves `holds` true only if it was and every one of `steps` holds.
+fn write_checksum_steps(w: &mut String, indent: &str, steps: &[String]) {
+    for step in steps {
+        let _ = writeln!(w, "{indent}if holds {{");
+        let _ = writeln!(w, "{indent}    holds = {step};");
+        let _ = writeln!(w, "{indent}}}");
+    }
+}
+
+/// Tests, as WGSL bools, that together hold only if the checksum bits that `compares` (on
 /// words 8 and 9) look at have their values, without the whole checksum.
 ///
 /// Each checksum bit is a constant XORed with the parity of some of x's bits, since the
@@ -551,7 +658,7 @@ const CHECKSUM_BITS_PER_STEP: usize = 4;
 /// 64 table lookups for the whole checksum, and the bits are checked a few at a time, stopping
 /// at the first that differs: half of the x get past each bit, so a group of 32 threads is
 /// usually done after two steps.
-fn write_checksum_bits(w: &mut String, indent: &str, compares: &[Compare]) {
+fn checksum_steps(compares: &[Compare]) -> Vec<String> {
     // (bit of the checksum, value it must have), from the most significant.
     let mut wanted = Vec::new();
     for c in compares {
@@ -567,6 +674,7 @@ fn write_checksum_bits(w: &mut String, indent: &str, compares: &[Compare]) {
         }
     }
     let base = checksum_base();
+    let mut steps = Vec::new();
     for step in wanted.chunks(CHECKSUM_BITS_PER_STEP) {
         let mut parities = Vec::new();
         let mut expected = 0u32;
@@ -589,14 +697,9 @@ fn write_checksum_bits(w: &mut String, indent: &str, compares: &[Compare]) {
             ));
             expected |= (value ^ ((base >> bit) & 1)) << k;
         }
-        let _ = writeln!(w, "{indent}if holds {{");
-        let _ = writeln!(
-            w,
-            "{indent}    holds = ({}) == {expected}u;",
-            parities.join(" | ")
-        );
-        let _ = writeln!(w, "{indent}}}");
+        steps.push(format!("({}) == {expected}u", parities.join(" | ")));
     }
+    steps
 }
 
 fn write_ensure_checksum(w: &mut String, indent: &str) {
