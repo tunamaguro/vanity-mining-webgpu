@@ -12,7 +12,7 @@ description: Windows 上の vanity-mining-webgpu で GPU 探索性能を調べ�
 基準と変更後の SHA、未コミット差分、GPU、ドライバ、ツールの版、コンパイラ、クロック状態を記録する。ベンチとプローブは各版でビルドし直す。次は RTX 4080 の prefix を測る例。版・条件ごとに別の出力先を作る。
 
 ```powershell
-$skill = "$PWD\.agents\skill\profile-webgpu"
+$skill = "$PWD\.agents\skills\profile-webgpu"
 $pix = 'C:\Program Files\Microsoft PIX\2612.02'
 $ngDir = 'C:\Program Files\NVIDIA Corporation\Nsight Graphics 2026.4.1\host\windows-desktop-nomad-x64'
 $ng = "$ngDir\ngfx.exe"
