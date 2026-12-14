@@ -1,0 +1,4 @@
+interface:
+  display_name: "WebGPU 探索の性能分析"
+  short_description: "PIX と Nsight Graphics で探索の律速と変更前後の性能を比較する"
+  default_prompt: "$profile-webgpu を使って GPU 探索のボトルネックを分析し、最適化前後の実測値を比較してください。"

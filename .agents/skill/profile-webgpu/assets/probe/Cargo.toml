@@ -1,0 +1,16 @@
+[package]
+name = "pixcap"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+vanity-core = { path = "../../../crates/vanity-core" }
+pollster = "1"
+k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
+libloading = "0.8"
+
+[workspace]
+
+
+[dependencies.wgpu]
+version = '31'
