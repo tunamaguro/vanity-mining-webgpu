@@ -19,14 +19,26 @@ const P = U256(
 // As limbs (little-endian, so the low limb comes first): [977, 1, 0, 0, 0, 0, 0, 0].
 const C = U256(0x3d1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u);
 
-// (-a - b) mod p for canonical a and b (below p), on the canonical values: two subtractions
-// with borrow, where an addition and a subtraction on the limbs and fe_to_u256 take three
-// passes over them.
-// (For a = b = 0 it gives p, not 0; no point has x = 0.)
+// (-a - b) mod p for canonical a and b. For (0, 0) it gives p. No point has x = 0.
 fn u256_neg_sum(a: U256, b: U256) -> U256 {
-    // p - a is in (0, p], and p - a - b in (-p, p).
-    let r = u256_sub(u256_sub(P, a).value, b);
-    // Below 0 it came out 2^256 too large: adding p and taking 2^256 away is taking c away.
-    let k = r.carry;
-    return u256_sub(r.value, U256(977u * k, k, 0u, 0u, 0u, 0u, 0u, 0u)).value;
+    // With U = 2^256 and c = U - p, r = k*U - 1 - a - b.
+    // Subtract k*c - 1 to get k*p - a - b, normally in [0,p).
+    let na = U256(~a[0], ~a[1], ~a[2], ~a[3], ~a[4], ~a[5], ~a[6], ~a[7]);
+    let r = u256_sub(na, b);
+    let k = 1u + r.carry;
+    let correction = 977u * k - 1u;
+    let lo = r.value[0] - correction;
+    let take = k + u32(r.value[0] < correction);
+    // A borrow past word 1 is rare. If the full subtraction also borrows
+    // (p < a + b < 2^256), its result includes an extra 2^256. Subtract
+    // C to replace it with p.
+    if r.value[1] < take {
+        let t = u256_sub(r.value, U256(correction, k, 0u, 0u, 0u, 0u, 0u, 0u));
+        if t.carry != 0u {
+            return u256_sub(t.value, C).value;
+        }
+        return t.value;
+    }
+    return U256(lo, r.value[1] - take, r.value[2], r.value[3],
+        r.value[4], r.value[5], r.value[6], r.value[7]);
 }

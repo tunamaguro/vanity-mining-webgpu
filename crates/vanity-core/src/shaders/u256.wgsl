@@ -42,8 +42,8 @@ fn sub_with_borrow(a: u32, b: u32, borrow: u32) -> vec2<u32> {
 // value = (a - b) mod 2^256, carry = 1 when it borrows (a < b).
 //
 // Written out: wgpu bounds every loop with a counter of its own (force_loop_bounding), which
-// DXC keeps, and as a loop this made suffixes and contains, which take three per key in
-// u256_neg_sum, 15 to 20% slower under DX12 on both GPUs. (u256_add is left a loop: written
+// DXC keeps. With the old three subtractions in u256_neg_sum, a loop made suffixes and
+// contains 15 to 20% slower under DX12 on both GPUs. (u256_add is left a loop: written
 // out too, it made prefixes 4% slower on the UHD 770 under DX12, through fe_inv.)
 fn u256_sub(a: U256, b: U256) -> U256Carry {
     let r0 = sub_with_borrow(a[0], b[0], 0u);

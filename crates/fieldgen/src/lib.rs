@@ -277,9 +277,16 @@ fn packed_half_sum(b: &mut Body, word: &str, x: &[V]) -> Vec<V> {
 /// z1 = a0 · b1 + a1 · b0 = (a0 + a1) · (b0 + b1) - z0 - z2,
 /// ```
 ///
-/// so 300 partial products instead of 400. The columns of (a0 + a1) · (b0 + b1) can pass 2^32;
-/// they are only used for z1, whose columns cannot, so they are taken mod 2^32 (u32 arithmetic
-/// wraps) and z1 still comes out exact.
+/// so 300 partial products instead of 400. With m = (a0 + a1) · (b0 + b1), the middle
+/// columns at k + H and k + 2H share one subtraction for each k in 0..H-1:
+///
+/// ```text
+/// d       = z0[k + H] - z2[k]
+/// c[k+H]  = m[k] - z0[k] + d
+/// c[k+2H] = m[k + H] - z2[k + H] - d
+/// ```
+///
+/// Intermediate sums and differences are taken modulo 2^32 (u32 arithmetic wraps).
 ///
 /// The sums a0 + a1 and b0 + b1 are added on the packed words (see [`packed_half_sum`]).
 fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V])) -> Vec<V> {
@@ -295,55 +302,40 @@ fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V]))
         add(&terms)
     };
     b.comment(
-        "Column k of z0 = a0 * b0, z2 = a1 * b1 and m = (a0 + a1) * (b0 + b1), then\n\
-         z1 = m - z0 - z2 (exact, although m may have wrapped). Each of the 39 columns of\n\
-         the product follows as soon as its parts are there, so few values are alive at once.",
+        "Pair columns k and k + 10. The difference d = z0[k + 10] - z2[k] enters the two\n\
+         middle columns with opposite signs. The final columns are exact even if m or d wrapped.",
     );
-    let schoolbook = |k: usize| -> u64 {
-        (0..N)
-            .filter(|&i| k >= i && k - i < N)
-            .map(|i| x[i].max * y[k - i].max)
-            .sum()
+    let parts = |b: &mut Body, k: usize| {
+        let lo = b.bind(format!("z0c{k}"), column(&x[..H], &y[..H], k));
+        let hi = b.bind(format!("z2c{k}"), column(&x[H..], &y[H..], k));
+        let m = b.bind_wrapping(format!("m{k}"), column(&sx, &sy, k));
+        (lo, hi, m)
     };
     let mut c: Vec<Option<V>> = vec![None; 2 * N - 1];
-    let mut emit = |b: &mut Body, k: usize, parts: &[V]| {
-        let sum = add(parts);
-        assert!(sum.max >= schoolbook(k));
-        c[k] = Some(b.bind(
-            format!("c{k}"),
-            V {
-                e: sum.e,
-                max: schoolbook(k),
-            },
-        ));
-    };
-    let (mut z0, mut z1, mut z2) = (Vec::new(), Vec::<V>::new(), Vec::new());
-    for k in 0..2 * H - 1 {
-        z0.push(b.bind(format!("z0c{k}"), column(&x[..H], &y[..H], k)));
-        z2.push(b.bind(format!("z2c{k}"), column(&x[H..], &y[H..], k)));
-        let m = b.bind_wrapping(format!("m{k}"), column(&sx, &sy, k));
-        let max = (0..H)
-            .filter(|&i| k >= i && k - i < H)
-            .map(|i| x[i].max * y[H + k - i].max + x[H + i].max * y[k - i].max)
+    let mut emit = |b: &mut Body, k: usize, e: String| {
+        // The final column equals the schoolbook sum modulo 2^32. Its bound
+        // proves that this residue is the full sum.
+        let max = (0..N)
+            .filter(|&i| k >= i && k - i < N)
+            .map(|i| x[i].max * y[k - i].max)
             .sum();
-        let e = format!("{} - {} - {}", m.e, z0[k].e, z2[k].e);
-        z1.push(b.bind(format!("z1c{k}"), V { e, max }));
-        // Column k of the product, and the columns that z1[k] completes.
-        if k < H {
-            emit(b, k, &[z0[k].clone()]);
-        } else {
-            emit(b, k, &[z0[k].clone(), z1[k - H].clone()]);
+        c[k] = Some(b.bind(format!("c{k}"), V { e, max }));
+    };
+    for k in 0..H {
+        let (l0, h0, m0) = parts(b, k);
+        emit(b, k, l0.e.clone());
+        if k == H - 1 {
+            // No column k + H in a product of two halves.
+            emit(b, k + H, format!("{} - {} - {}", m0.e, l0.e, h0.e));
+            emit(b, k + 2 * H, h0.e);
+            continue;
         }
-        if k + H < 2 * H {
-            if k + H == 2 * H - 1 {
-                emit(b, k + H, &[z1[k].clone()]);
-            }
-        } else {
-            emit(b, k + H, &[z1[k].clone(), z2[k - H].clone()]);
-        }
-    }
-    for (k, z) in z2.iter().enumerate().skip(H - 1) {
-        emit(b, k + 2 * H, std::slice::from_ref(z));
+        let (l1, h1, m1) = parts(b, k + H);
+        let e = format!("{} - {}", l1.e, h0.e);
+        let d = b.bind_wrapping(format!("d{k}"), V { e, max: 0 });
+        emit(b, k + H, format!("{} - {} + {}", m0.e, l0.e, d.e));
+        emit(b, k + 2 * H, format!("{} - {} - {}", m1.e, h1.e, d.e));
+        emit(b, k + 3 * H, h1.e);
     }
     c.into_iter()
         .map(|c| c.expect("every column of the product"))
@@ -897,25 +889,28 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
         e: format!("({} & {top_mask}u)", x[N - 1].e),
         max: x[N - 1].max.min(top_mask),
     };
-    b.comment("Carry all the way up: exact limbs, and hi from 2^256 up.");
-    let mut t = b.bind("t0", inputs[0].clone());
+    // Two loose limbs still fit comfortably in a u32. Combine them before
+    // propagating carries, so the dependency chain has ten steps.
+    let pair_bits = 2 * BITS;
+    let last_bits = top_shift + BITS;
     let mut l = Vec::new();
-    for (k, limb) in inputs.iter().enumerate() {
-        if k > 0 {
-            t = b.bind(format!("t{k}"), add(&[shr(&t, BITS), limb.clone()]));
-        }
-        if k + 1 < N {
-            l.push(b.bind(format!("l{k}"), mask(&t)));
-        }
+    let mut carry = None;
+    for (k, [lo, hi]) in inputs.as_chunks::<2>().0.iter().enumerate() {
+        let mut terms = vec![lo.clone(), shl(hi, BITS)];
+        terms.extend(carry);
+        let t = b.bind(format!("t{k}"), add(&terms));
+        let bits = if k + 1 == WORDS { last_bits } else { pair_bits };
+        let mask = (1u64 << bits) - 1;
+        l.push(b.bind(
+            format!("l{k}"),
+            V {
+                e: format!("({} & {mask}u)", t.e),
+                max: t.max.min(mask),
+            },
+        ));
+        carry = Some(shr(&t, bits));
     }
-    l.push(b.bind(
-        format!("l{}", N - 1),
-        V {
-            e: format!("({} & {top_mask}u)", t.e),
-            max: t.max.min(top_mask),
-        },
-    ));
-    let hi = b.bind("hi", shr(&t, top_shift));
+    let hi = b.bind("hi", carry.expect("at least one pair"));
     // The value after the fold: below 2^256 + 2^248, so with hi = 1 the rest plus 2^32 + 977
     // is still below p.
     let one = BigUint::from(1u8);
@@ -930,7 +925,7 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
     for word in 0..8 {
         let mut parts = Vec::new();
         for (k, limb) in l.iter().enumerate() {
-            let (low, high) = (k * BITS as usize, (k + 1) * BITS as usize);
+            let (low, high) = (k * pair_bits as usize, (k + 1) * pair_bits as usize);
             if high <= word * 32 || low >= (word + 1) * 32 {
                 continue;
             }
