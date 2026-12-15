@@ -897,25 +897,28 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
         e: format!("({} & {top_mask}u)", x[N - 1].e),
         max: x[N - 1].max.min(top_mask),
     };
-    b.comment("Carry all the way up: exact limbs, and hi from 2^256 up.");
-    let mut t = b.bind("t0", inputs[0].clone());
+    // Two loose limbs still fit comfortably in a u32. Combine them before
+    // propagating carries, so the dependency chain has ten steps.
+    let pair_bits = 2 * BITS;
+    let last_bits = top_shift + BITS;
     let mut l = Vec::new();
-    for (k, limb) in inputs.iter().enumerate() {
-        if k > 0 {
-            t = b.bind(format!("t{k}"), add(&[shr(&t, BITS), limb.clone()]));
-        }
-        if k + 1 < N {
-            l.push(b.bind(format!("l{k}"), mask(&t)));
-        }
+    let mut carry = None;
+    for (k, [lo, hi]) in inputs.as_chunks::<2>().0.iter().enumerate() {
+        let mut terms = vec![lo.clone(), shl(hi, BITS)];
+        terms.extend(carry);
+        let t = b.bind(format!("t{k}"), add(&terms));
+        let bits = if k + 1 == WORDS { last_bits } else { pair_bits };
+        let mask = (1u64 << bits) - 1;
+        l.push(b.bind(
+            format!("l{k}"),
+            V {
+                e: format!("({} & {mask}u)", t.e),
+                max: t.max.min(mask),
+            },
+        ));
+        carry = Some(shr(&t, bits));
     }
-    l.push(b.bind(
-        format!("l{}", N - 1),
-        V {
-            e: format!("({} & {top_mask}u)", t.e),
-            max: t.max.min(top_mask),
-        },
-    ));
-    let hi = b.bind("hi", shr(&t, top_shift));
+    let hi = b.bind("hi", carry.expect("at least one pair"));
     // The value after the fold: below 2^256 + 2^248, so with hi = 1 the rest plus 2^32 + 977
     // is still below p.
     let one = BigUint::from(1u8);
@@ -930,7 +933,7 @@ fn fe_to_u256(bounds: &[u64; N]) -> String {
     for word in 0..8 {
         let mut parts = Vec::new();
         for (k, limb) in l.iter().enumerate() {
-            let (low, high) = (k * BITS as usize, (k + 1) * BITS as usize);
+            let (low, high) = (k * pair_bits as usize, (k + 1) * pair_bits as usize);
             if high <= word * 32 || low >= (word + 1) * 32 {
                 continue;
             }
