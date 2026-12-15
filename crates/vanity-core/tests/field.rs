@@ -74,6 +74,28 @@ fn u256_neg_sum_on_edges() {
     field_on_edges("u256_neg_sum", neg_sum);
 }
 
+/// Exercise both values of k in u256_neg_sum. At each boundary the correction
+/// either stays in the low two words, borrows into word 2, or borrows past bit 255.
+#[test]
+fn u256_neg_sum_across_borrows() {
+    let Some(kernel) = field_kernel("u256_neg_sum") else {
+        return;
+    };
+    let p = big(&P);
+    let u = BigUint::from(1u8) << 256usize;
+    let w = BigUint::from(1u8) << 64usize;
+    let mut cases = Vec::new();
+    for boundary in [&p - &w, p.clone(), u.clone(), &u + &p - &w, &p * 2u8 - &w] {
+        for sum in [&boundary - 1u8, boundary.clone(), &boundary + 1u8] {
+            let a = &sum >> 1usize;
+            cases.push((limbs(&a), limbs(&(&sum - &a))));
+        }
+    }
+    on_edges(&cases, |cases| {
+        compare_field(&kernel, "u256_neg_sum", &neg_sum, cases)
+    });
+}
+
 #[test]
 fn u256_neg_sum_on_random() {
     field_on_random("u256_neg_sum", neg_sum);
