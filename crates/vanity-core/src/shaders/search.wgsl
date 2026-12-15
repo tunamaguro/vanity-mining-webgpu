@@ -160,19 +160,10 @@ fn search(
             prod[j][3] = vec2(acc[6], acc[7]);
             prod[j][4] = vec2(acc[8], acc[9]);
         }
-        // fe_inv keeps many values live, and p.y is not needed again until after it: it waits
-        // in this lane's slot of points (written again at the end of the dispatch), word by
-        // word so that only its 10 words are stored and loaded.
-        let y = p.y;
-        if has_lane {
-            points[lane].x = U256(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]);
-            points[lane].y[0] = y[8];
-            points[lane].y[1] = y[9];
-        }
+        // p.y stays where it is through fe_inv. (Keeping it in this lane's slot of points
+        // meanwhile only helped the RTX 4080 at a batch of 32; at 64 it made no difference there,
+        // and the UHD 770 spent 12 to 16% of its memory accesses on it.)
         var inv = fe_inv(acc);
-        let back = points[lane].x;
-        p.y = Fe(back[0], back[1], back[2], back[3], back[4], back[5], back[6], back[7],
-            points[lane].y[0], points[lane].y[1]);
 
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
