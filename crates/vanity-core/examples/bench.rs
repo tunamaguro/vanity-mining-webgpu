@@ -153,7 +153,12 @@ fn measure(
         rates.push(keys as f64 / started.elapsed().as_secs_f64());
     }
     rates.sort_by(f64::total_cmp);
-    let median = rates[rates.len() / 2];
+    let mid = rates.len() / 2;
+    let median = if rates.len().is_multiple_of(2) {
+        (rates[mid - 1] + rates[mid]) / 2.0
+    } else {
+        rates[mid]
+    };
     let list: Vec<String> = rates.iter().map(|r| format!("{:.3}", r / 1e6)).collect();
     println!(
         "threads {threads:>8} batch {:>4} rounds {steps:>6}: {:.3} Mkeys/s (runs: {}) buffers {:.2} MiB, \
@@ -220,6 +225,7 @@ fn parse() -> Options {
             other => panic!("unknown argument {other}"),
         }
     }
+    assert!(options.repeat > 0, "--repeat must be positive");
     if options.threads.is_empty() {
         options.threads.push(65536);
     }
