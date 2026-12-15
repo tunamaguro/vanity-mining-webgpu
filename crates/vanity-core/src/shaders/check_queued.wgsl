@@ -64,7 +64,9 @@ fn flush_checks(local_index: u32, now: bool) {
         let x = fe_spread2(Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x, w[4].y));
         let lane = queue_where[i].x;
         let step = queue_where[i].y;
-        // As in check.wgsl.
+        // As in check.wgsl, but with the whole match in a loop over the three: first_tests and
+        // matching_group_after made the UHD 770 2% slower here under DX12 (2% faster under
+        // Vulkan, and no change on the RTX 4080).
         let u1 = fe_beta_to_u256(x);
         let u0 = fe_to_u256(x);
         let u2 = u256_neg_sum(u0, u1);
