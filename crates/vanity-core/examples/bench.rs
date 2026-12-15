@@ -10,7 +10,10 @@
 //! keys per lane until one dispatch takes about `--dispatch-ms` (like the CLI does), runs
 //! `--warmup` seconds untimed (an idle GPU takes a while to reach its full clock), then counts
 //! keys over `--seconds` of wall-clock time, including the readback after every dispatch. The
-//! median of `--repeat` measurements is printed.
+//! median of `--repeat` measurements is printed. `--rounds` fixes the rounds per dispatch instead
+//! of scaling them: the scaling rounds down, so two versions a few percent apart can land on
+//! different rounds (1 and 2 on the UHD 770), and the readback after each dispatch then weighs
+//! differently in their rates.
 //!
 //! `--sweep` measures thread counts 2^12, 2^13, ... until a single round takes longer than
 //! 0.5 s or the rate drops clearly below the best so far, so that implementations are
@@ -34,6 +37,7 @@ struct Options {
     warmup: f64,
     dispatch: Duration,
     max_round: Duration,
+    rounds: Option<u32>,
 }
 
 fn main() {
@@ -124,8 +128,8 @@ fn measure(
     }
 
     // Scale the rounds per dispatch towards the target dispatch time.
-    let mut steps = 1u32;
-    for _ in 0..12 {
+    let mut steps = options.rounds.unwrap_or(1);
+    for _ in 0..if options.rounds.is_some() { 0 } else { 12 } {
         let started = Instant::now();
         advance(&mut search, steps);
         let took = started.elapsed();
@@ -204,6 +208,7 @@ fn parse() -> Options {
         warmup: 3.0,
         dispatch: Duration::from_millis(250),
         max_round: Duration::from_millis(500),
+        rounds: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -219,6 +224,7 @@ fn parse() -> Options {
             "--max-round-ms" => {
                 options.max_round = Duration::from_millis(value().parse().expect("a number"));
             }
+            "--rounds" => options.rounds = Some(value().parse().expect("a number")),
             "--dispatch-ms" => {
                 options.dispatch = Duration::from_millis(value().parse().expect("a number"));
             }
