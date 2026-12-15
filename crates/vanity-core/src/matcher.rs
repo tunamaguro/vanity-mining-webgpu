@@ -99,6 +99,18 @@ fn places(condition: &Condition) -> Vec<Vec<Compare>> {
     starts.filter_map(|start| place(start, text)).collect()
 }
 
+/// One position is the whole checksum, and every other position is entirely
+/// in the payload. A six-character contains without q or s has this shape.
+fn single_checksum_tail(places: &[Vec<Compare>]) -> bool {
+    let Some((last, rest)) = places.split_last() else {
+        return false;
+    };
+    !rest.is_empty()
+        && !last.is_empty()
+        && last.iter().all(|c| c.word >= X_WORDS)
+        && rest.iter().flatten().all(|c| c.word < X_WORDS)
+}
+
 /// Whether the kernel needs the checksum table: when a condition with more than one place (a
 /// contains) looks at the checksum. A condition with one place (a suffix) checks the checksum
 /// bits it needs one at a time instead (see [`write_checksum_bits`]).
@@ -108,7 +120,7 @@ fn needs_checksum_table(patterns: &Patterns) -> bool {
         .iter()
         .flat_map(|group| group.conditions())
         .map(places)
-        .filter(|places| places.len() > 1)
+        .filter(|places| places.len() > 1 && !single_checksum_tail(places))
         .flatten()
         .flatten()
         .any(|compare| compare.word >= X_WORDS)
@@ -546,6 +558,16 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>], skip: Option<usize>)
                 let _ = writeln!(w, "            holds = {};", all(&x));
                 write_checksum_steps(w, "            ", &steps);
             }
+        }
+        many if single_checksum_tail(many) => {
+            // Keep the OR inside this condition. On failure of the payload
+            // check, try the six checksum characters as a single suffix.
+            let (last, rest) = many.split_last().unwrap();
+            write_condition(w, rest, None);
+            let _ = writeln!(w, "            if !holds {{");
+            let _ = writeln!(w, "                holds = true;");
+            write_condition(w, std::slice::from_ref(last), None);
+            let _ = writeln!(w, "            }}");
         }
         many => {
             // First rule out as many places as possible using x alone. Only the full

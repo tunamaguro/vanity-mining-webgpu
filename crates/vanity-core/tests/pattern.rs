@@ -99,6 +99,27 @@ fn conditions() {
     }
 }
 
+#[test]
+fn contains_payload_or_checksum() {
+    let cases = cases();
+    for start in [0, 17, 45, 52] {
+        let text = cases
+            .iter()
+            .map(|(_, chars)| &chars[start..start + 6])
+            .find(|s| !s.contains('q') && !s.contains('s'))
+            .unwrap();
+        let group = format!("contains:{text}");
+        let p = patterns(std::slice::from_ref(&group));
+        let source = matcher::wgsl(&p);
+        assert!(!source.contains("fn npub_checksum("));
+        check_scenario(&cases, std::slice::from_ref(&group));
+        check_scenario(&cases, &[format!("prefix:q,{group}"), "contains:qq".to_owned()]);
+    }
+    for group in ["contains:hell0", "contains:xsmagur0", "contains:ssssss"] {
+        assert!(matcher::wgsl(&patterns(&[group])).contains("fn npub_checksum("));
+    }
+}
+
 /// may_match lets a key through only when one of the ranges test_may_match gives it holds the
 /// top word of a group's prefix, for prefixes long enough to fill the top word: also when
 /// every group has one, when a group also has a condition the top word cannot tell, and on a
