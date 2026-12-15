@@ -113,7 +113,10 @@ fn contains_payload_or_checksum() {
         let source = matcher::wgsl(&p);
         assert!(!source.contains("fn npub_checksum("));
         check_scenario(&cases, std::slice::from_ref(&group));
-        check_scenario(&cases, &[format!("prefix:q,{group}"), "contains:qq".to_owned()]);
+        check_scenario(
+            &cases,
+            &[format!("prefix:q,{group}"), "contains:qq".to_owned()],
+        );
     }
     for group in ["contains:hell0", "contains:xsmagur0", "contains:ssssss"] {
         assert!(matcher::wgsl(&patterns(&[group])).contains("fn npub_checksum("));
