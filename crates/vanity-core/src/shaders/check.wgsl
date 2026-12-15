@@ -27,17 +27,34 @@ fn check(x: Fe, lane: u32, step: u32) {
     // everywhere but on the UHD 770 under DX12.) BETA * x comes first, so the 8 words of the
     // canonical x are not kept through its long sums: the UHD 770 ran short suffixes about 1%
     // faster, and the queued check of an 8 character suffix 4% faster under DX12.
+    //
+    // The first tests of the three (first_tests) come right after each is made, and the rest
+    // of the match only for those that pass, one at a time. With the whole match in a loop over
+    // the three, a warp of the RTX 4080 ran the second step of a short suffix's checksum bits for
+    // each of them whenever one of its 32 threads got past the first, which is most of the time:
+    // a 6 character suffix ran 1.5 to 2.3% faster this way, and contains 4% faster (on the UHD
+    // 770 up to 1.4% and 2.6%, no change under DX12). With all three made before the first
+    // tests, the UHD 770 under DX12 ran short suffixes 4% slower.
     let u1 = fe_beta_to_u256(x);
+    let t1 = first_tests(u1);
     let u0 = fe_to_u256(x);
+    let t0 = first_tests(u0);
     let u2 = u256_neg_sum(u0, u1);
-    for (var power = 0u; power < 3u; power++) {
+    let t2 = first_tests(u2);
+    var pending = select(0u, 1u, t0 != 0u) | select(0u, 2u, t1 != 0u) | select(0u, 4u, t2 != 0u);
+    while pending != 0u {
+        let power = firstTrailingBit(pending);
+        pending &= pending - 1u;
         var u = u0;
+        var passed = t0;
         if power == 1u {
             u = u1;
+            passed = t1;
         } else if power == 2u {
             u = u2;
+            passed = t2;
         }
-        let group = matching_group(u);
+        let group = matching_group_after(u, passed);
         if group != NO_MATCH {
             record_hit(lane, step, power, group);
         }

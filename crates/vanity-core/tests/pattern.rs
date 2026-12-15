@@ -99,6 +99,30 @@ fn conditions() {
     }
 }
 
+#[test]
+fn contains_payload_or_checksum() {
+    let cases = cases();
+    for start in [0, 17, 45, 52] {
+        let text = cases
+            .iter()
+            .map(|(_, chars)| &chars[start..start + 6])
+            .find(|s| !s.contains('q') && !s.contains('s'))
+            .unwrap();
+        let group = format!("contains:{text}");
+        let p = patterns(std::slice::from_ref(&group));
+        let source = matcher::wgsl(&p);
+        assert!(!source.contains("fn npub_checksum("));
+        check_scenario(&cases, std::slice::from_ref(&group));
+        check_scenario(
+            &cases,
+            &[format!("prefix:q,{group}"), "contains:qq".to_owned()],
+        );
+    }
+    for group in ["contains:hell0", "contains:xsmagur0", "contains:ssssss"] {
+        assert!(matcher::wgsl(&patterns(&[group])).contains("fn npub_checksum("));
+    }
+}
+
 /// may_match lets a key through only when one of the ranges test_may_match gives it holds the
 /// top word of a group's prefix, for prefixes long enough to fill the top word: also when
 /// every group has one, when a group also has a condition the top word cannot tell, and on a
@@ -186,14 +210,19 @@ fn patterns(groups: &[impl AsRef<str>]) -> Patterns {
     Patterns::new(groups).unwrap()
 }
 
-/// Runs matching_group over the cases and compares with the CPU, and checks that may_match lets
-/// every matching case through.
+/// Runs matching_group over the cases and compares with the CPU, checks that first_tests and
+/// matching_group_after give the same, and that may_match lets every matching case through.
 fn check_scenario(cases: &[(U256, String)], groups: &[impl AsRef<str>]) {
     let patterns = patterns(groups);
     let xs: Vec<U256> = cases.iter().map(|(x, _)| *x).collect();
     let Some(got) = run(&xs, &patterns, "test_matching_group") else {
         return;
     };
+    let split = run(&xs, &patterns, "test_matching_group_split").unwrap();
+    assert_eq!(
+        split, got,
+        "first_tests and matching_group_after with {patterns} differ from matching_group"
+    );
     let may = run(&xs, &patterns, "test_may_match").unwrap();
     for (i, (&group, &bits)) in got.iter().zip(&may).enumerate() {
         assert!(
