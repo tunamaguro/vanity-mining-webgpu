@@ -113,12 +113,12 @@ fn search(
             three_xx = fe_sub(fe_sub(xx, minus_xx), minus_xx);
         }
         // The last iteration handles the centre, then advances to P + R.
-        // Keep a single call site for check and the slope square.
-        // Code size matters more than a few multiplications here (the RTX 4080 starved for
-        // instructions with every call site inlined), so each field operation of the round
-        // has one call site: t_plus and t_minus come from one loop, and the H square, the
-        // two slopes and their squares share one pass loop. The trip counts come from
-        // params so that compilers keep the loops.
+        // Experiment flags (set by search.rs from VANITY_ORBIT_VARIANT, benchmark only):
+        // SHARE_T: t_plus and t_minus from one fe_mul_wide in a loop.
+        // SHARE_SQR: the H_i square and the slope squares share one fe_sqr (pass 0 makes H_i).
+        // SHARE_SLOPE: the next-centre slope shares the fe_mul_wide of the other slopes.
+        // SELECT_FE: pick t_plus / t_minus with select_fe instead of an if.
+        // The trip counts come from params so that compilers keep the loops.
         let two = params.batch >> 5u;
         let three = params.batch / 21u;
         for (var j = groups + 1u; j > 0u; j--) {
@@ -134,19 +134,24 @@ fn search(
                 inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(entry + 1u)));
                 let z = orbit_get(entry);
                 // r = 1/(Y^2-Z^2), so t_plus = 1/(Y+Z), t_minus = 1/(Y-Z).
-                for (var s = 0u; s < two; s++) {
-                    var d: Fe;
-                    if s == 0u {
-                        d = fe_sub_wide(p.y, z);
-                    } else {
-                        d = fe_add_wide(p.y, z);
+                if SHARE_T {
+                    for (var s = 0u; s < two; s++) {
+                        var d: Fe;
+                        if s == 0u {
+                            d = fe_sub_wide(p.y, z);
+                        } else {
+                            d = fe_add_wide(p.y, z);
+                        }
+                        let t = fe_mul_wide(r, d);
+                        if s == 0u {
+                            t_plus = t;
+                        } else {
+                            t_minus = t;
+                        }
                     }
-                    let t = fe_mul_wide(r, d);
-                    if s == 0u {
-                        t_plus = t;
-                    } else {
-                        t_minus = t;
-                    }
+                } else {
+                    t_plus = fe_mul_wide(r, fe_sub_wide(p.y, z));
+                    t_minus = fe_mul_wide(r, fe_add_wide(p.y, z));
                 }
             }
             var remaining = three_xx;
@@ -154,13 +159,26 @@ fn search(
             for (var i = 0u; i < count_i; i++) {
                 let at = entry + 2u + 3u * i;
                 var b: Fe;
+                var h: Fe;
                 if next_centre {
                     b = orbit_get(0u);
                 } else {
                     b = orbit_get(at);
+                    if ORBIT_TWO && i == 2u {
+                        h = remaining;
+                    } else if !SHARE_SQR {
+                        // H_i = (X+b_i/2)^2 + 3*b_i^2/4.
+                        let sq = fe_sqr(fe_sub(p.x, orbit_get(at + 1u)));
+                        let correction = orbit_get(at + 2u);
+                        if ORBIT_TWO {
+                            h = fe_sub(sq, correction);
+                            remaining = fe_sub(remaining, h);
+                        } else {
+                            h = fe_sub_wide(sq, correction);
+                        }
+                    }
                 }
-                var h: Fe;
-                // Pass 0 makes H_i (or, for the next centre, checks the centre itself);
+                // Pass 0 makes H_i (SHARE_SQR) or, for the next centre, checks the centre;
                 // passes 1 and 2 are the signs.
                 for (var k = 0u; k < three; k++) {
                     if next_centre && k == 1u {
@@ -169,8 +187,7 @@ fn search(
                     var x = p.x;
                     var step = centre;
                     if !(next_centre && k == 0u) {
-                        if k == 0u && ORBIT_TWO && i == 2u {
-                            h = remaining;
+                        if k == 0u && (!SHARE_SQR || (ORBIT_TWO && i == 2u)) {
                             continue;
                         }
                         var sq_in: Fe;
@@ -179,15 +196,25 @@ fn search(
                             // H_i = (X+b_i/2)^2 + 3*b_i^2/4.
                             sq_in = fe_sub(p.x, orbit_get(at + 1u));
                         } else {
-                            var a = inv;
-                            var m: Fe;
-                            if next_centre {
-                                m = fe_sub_wide(orbit_get(1u), p.y);
+                            if next_centre && !SHARE_SLOPE {
+                                slope = fe_mul_wide(inv, fe_sub_wide(orbit_get(1u), p.y));
                             } else {
-                                a = select_fe(t_plus, t_minus, k == 2u);
-                                m = h;
+                                var a = inv;
+                                var m: Fe;
+                                if next_centre {
+                                    m = fe_sub_wide(orbit_get(1u), p.y);
+                                } else {
+                                    if SELECT_FE {
+                                        a = select_fe(t_plus, t_minus, k == 2u);
+                                    } else if k == 2u {
+                                        a = t_minus;
+                                    } else {
+                                        a = t_plus;
+                                    }
+                                    m = h;
+                                }
+                                slope = fe_mul_wide(a, m);
                             }
-                            slope = fe_mul_wide(a, m);
                             sq_in = slope;
                         }
                         let sq = fe_sqr(sq_in);
