@@ -147,13 +147,43 @@ fn search(
                 let w = prod[q];
                 var r = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
                     w[3].x, w[3].y, w[4].x, w[4].y);
-                if !SPLIT_INV {
+                if !SPLIT_INV && !MERGE_HEAD {
                     r = fe_mul(inv, r);
                     inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(entry + 1u)));
                 }
                 let z = orbit_get(entry);
                 // r = 1/(Y^2-Z^2), so t_plus = 1/(Y+Z), t_minus = 1/(Y-Z).
-                if SHARE_T {
+                if MERGE_HEAD {
+                    // MERGE_HEAD: r = inv*prod[q], inv *= Y^2-Z^2, t_plus = r*(Y-Z) and
+                    // t_minus = r*(Y+Z) share one fe_mul_wide (prod[q] is a reduced Fe, which
+                    // the wide operand accepts).
+                    let four = params.batch >> 4u;
+                    for (var s = 0u; s < four; s++) {
+                        var a = r;
+                        var m: Fe;
+                        if s == 0u {
+                            a = inv;
+                            m = r;
+                        } else if s == 1u {
+                            a = inv;
+                            m = fe_sub_wide(yy, orbit_get(entry + 1u));
+                        } else if s == 2u {
+                            m = fe_sub_wide(p.y, z);
+                        } else {
+                            m = fe_add_wide(p.y, z);
+                        }
+                        let t = fe_mul_wide(a, m);
+                        if s == 0u {
+                            r = t;
+                        } else if s == 1u {
+                            inv = t;
+                        } else if s == 2u {
+                            t_plus = t;
+                        } else {
+                            t_minus = t;
+                        }
+                    }
+                } else if SHARE_T {
                     for (var s = 0u; s < two; s++) {
                         var d: Fe;
                         if s == 0u {
@@ -203,7 +233,11 @@ fn search(
                 }
                 // Pass 0 makes H_i (SHARE_SQR) or, for the next centre, checks the centre;
                 // passes 1 and 2 are the signs.
-                for (var k = 0u; k < three; k++) {
+                // MERGE_PY: pass 3 of the next centre makes its y with the shared fe_mul_wide.
+                var carry_slope: Fe;
+                var carry_x: Fe;
+                let passes = three + select(0u, 1u, MERGE_PY && next_centre);
+                for (var k = 0u; k < passes; k++) {
                     if next_centre && k == 1u {
                         continue;
                     }
@@ -225,7 +259,12 @@ fn search(
                                 var a = inv;
                                 var m: Fe;
                                 if next_centre {
-                                    m = fe_sub_wide(orbit_get(1u), p.y);
+                                    if MERGE_PY && k == 3u {
+                                        a = carry_slope;
+                                        m = fe_sub_wide(p.x, carry_x);
+                                    } else {
+                                        m = fe_sub_wide(orbit_get(1u), p.y);
+                                    }
                                 } else {
                                     if SELECT_FE {
                                         a = select_fe(t_plus, t_minus, k == 2u);
@@ -237,6 +276,10 @@ fn search(
                                     m = h;
                                 }
                                 slope = fe_mul_wide(a, m);
+                                if MERGE_PY && k == 3u {
+                                    p = FePoint(carry_x, fe_sub(slope, p.y));
+                                    continue;
+                                }
                             }
                             sq_in = slope;
                         }
@@ -260,6 +303,11 @@ fn search(
                             x = fe_spread2(x);
                         }
                         if next_centre {
+                            if MERGE_PY {
+                                carry_slope = slope;
+                                carry_x = x;
+                                continue;
+                            }
                             p = FePoint(x, fe_sub(fe_mul_wide(slope, fe_sub_wide(p.x, x)), p.y));
                             continue;
                         }
