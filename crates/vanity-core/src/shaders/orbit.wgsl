@@ -153,10 +153,10 @@ fn search(
                 }
                 let z = orbit_get(entry);
                 // r = 1/(Y^2-Z^2), so t_plus = 1/(Y+Z), t_minus = 1/(Y-Z).
-                if MERGE_HEAD {
+                if MERGE_HEAD && !SPLIT_INV {
                     // MERGE_HEAD: r = inv*prod[q], inv *= Y^2-Z^2, t_plus = r*(Y-Z) and
                     // t_minus = r*(Y+Z) share one fe_mul_wide (prod[q] is a reduced Fe, which
-                    // the wide operand accepts).
+                    // the wide operand accepts). With SPLIT_INV, prod[q] is already r.
                     let four = params.batch >> 4u;
                     for (var s = 0u; s < four; s++) {
                         var a = r;
