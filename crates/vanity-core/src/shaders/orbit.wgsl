@@ -96,7 +96,7 @@ fn search(
             prod[q][2] = vec2(acc[4], acc[5]);
             prod[q][3] = vec2(acc[6], acc[7]);
             prod[q][4] = vec2(acc[8], acc[9]);
-            acc = fe_mul_wide(acc, fe_sub_wide(yy, orbit_get(3u + 11u*q)));
+            acc = fe_mul_wide(acc, fe_sub_wide(yy, orbit_get(3u + 11u * q)));
         }
         var inv = fe_inv(acc);
         var three_xx: Fe;
@@ -110,7 +110,7 @@ fn search(
         for (var j = groups + 1u; j > 0u; j--) {
             let next_centre = j == 1u;
             let q = max(j, 2u) - 2u;
-            let entry = 2u + q*11u;
+            let entry = 2u + q * 11u;
             var t_plus: Fe;
             var t_minus: Fe;
             if !next_centre {
@@ -126,7 +126,7 @@ fn search(
             var remaining = three_xx;
             let count_i = select(3u, 1u, next_centre);
             for (var i = 0u; i < count_i; i++) {
-                let at = entry + 2u + 3u*i;
+                let at = entry + 2u + 3u * i;
                 var b: Fe;
                 var h: Fe;
                 if next_centre {
@@ -173,7 +173,7 @@ fn search(
                             p = FePoint(x, fe_sub(fe_mul_wide(slope, fe_sub_wide(p.x, x)), p.y));
                             continue;
                         }
-                        let dist = 43u + q - 21u*i;
+                        let dist = 43u + q - 21u * i;
                         step = select(centre + dist, centre - dist, sign == 1u);
                     }
                     check(x, lane, step);
