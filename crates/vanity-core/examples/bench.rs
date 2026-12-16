@@ -6,7 +6,7 @@
 //! WGPU_ADAPTER_NAME=intel cargo run --release -p vanity-core --example bench -- --sweep --batch 32
 //! ```
 //!
-//! The base key is fixed, so every run walks the same keys. Each measurement first scales the
+//! The base key is fixed, so every run of a given kernel walks the same keys. Each measurement first scales the
 //! keys per lane until one dispatch takes about `--dispatch-ms` (like the CLI does), runs
 //! `--warmup` seconds untimed (an idle GPU takes a while to reach its full clock), then counts
 //! keys over `--seconds` of wall-clock time, including the readback after every dispatch. The
@@ -30,6 +30,7 @@ use vanity_core::search::{DEFAULT_BATCH, MAX_THREADS, Search};
 struct Options {
     threads: Vec<u32>,
     batch: u32,
+    orbit: u32,
     sweep: bool,
     patterns: Vec<String>,
     seconds: f64,
@@ -42,6 +43,8 @@ struct Options {
 
 fn main() {
     let options = parse();
+    assert!(options.orbit == 0 || (matches!(options.orbit, 2 | 3) && options.batch == 64));
+    println!("# orbit mode: {} (0 = baseline)", options.orbit);
     let gpu = vanity_core::block_on(Gpu::new()).expect("a GPU");
     let info = gpu.adapter.get_info();
     println!(
@@ -101,12 +104,13 @@ fn measure(
     options: &Options,
 ) -> Option<(f64, Duration)> {
     let created = Instant::now();
-    let mut search = vanity_core::block_on(Search::with_batch(
+    let mut search = vanity_core::block_on(Search::with_benchmark_orbit(
         gpu,
         patterns.clone(),
         base(),
         threads,
         options.batch,
+        options.orbit,
     ))
     .expect("search");
 
@@ -201,6 +205,7 @@ fn parse() -> Options {
     let mut options = Options {
         threads: Vec::new(),
         batch: DEFAULT_BATCH,
+        orbit: 0,
         sweep: false,
         patterns: Vec::new(),
         seconds: 5.0,
@@ -215,6 +220,7 @@ fn parse() -> Options {
         let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
         match arg.as_str() {
             "--threads" => options.threads.push(value().parse().expect("a number")),
+            "--orbit" => options.orbit = value().parse().expect("0, 2 or 3"),
             "--batch" => options.batch = value().parse().expect("a number"),
             "--sweep" => options.sweep = true,
             "--pattern" => options.patterns.push(value()),

@@ -372,3 +372,77 @@ fn check_lanes(search: &Search, base: &BigUint) {
         &inputs,
     );
 }
+
+// Separate opt-in run. Include points in both partial and full workgroups,
+// check complete hit sets (including misses), and inspect the next centres.
+#[test]
+#[ignore = "experimental GPU kernel; requires a GPU"]
+fn orbit_ab() {
+    let gpu = common::gpu().expect("a GPU is required for orbit_ab");
+    let base = &bases()[0];
+    let l = lambda();
+    let n = order();
+    // Derive the reference by enumerating j and i, independently of the
+    // inverse mapping in Search::secret_key.
+    let mut offsets = vec![BigUint::from(0u32); 127];
+    for j in 43usize..=63 {
+        let mut d = BigUint::from(j as u32);
+        for i in 0usize..3 {
+            let slot = j - 21 * i;
+            offsets[63 + slot] = d.clone();
+            offsets[63 - slot] = &n - &d;
+            d = d * &l % &n;
+        }
+    }
+    let tail_key = (lane_key(base, THREADS - 1, 127 + 63) + &offsets[62]) * &l * &l % &n;
+    let tail = nip19::npub(&x_bytes(&tail_key));
+    let suffix = format!("suffix:{}", &tail[tail.len() - 8..]);
+    let suites = [
+        patterns(&["prefix:q"]),
+        patterns(&["suffix:p"]),
+        patterns(&[&suffix]),
+    ];
+    for pats in suites {
+        let mut expected = Vec::new();
+        for lane in 0..THREADS {
+            for round in 0..2u64 {
+                let c = lane_key(base, lane, round * 127 + 63);
+                for (pos, d) in offsets.iter().enumerate() {
+                    let mut key = (&c + d) % &n;
+                    for power in 0..3u8 {
+                        if let Some(group) = pats.matching_group(&nip19::npub(&x_bytes(&key))) {
+                            expected.push((lane, 127 * round + pos as u64, power, group));
+                        }
+                        key = key * &l % &n;
+                    }
+                }
+            }
+        }
+        assert!(!expected.is_empty());
+        expected.sort_unstable();
+        for mode in [2u32, 3] {
+            let mut search = vanity_core::block_on(Search::with_benchmark_orbit(
+                gpu,
+                pats.clone(),
+                scalar(base),
+                THREADS,
+                64,
+                mode,
+            ))
+            .expect("build orbit kernel");
+            let mut hits = Vec::new();
+            for _ in 0..2 {
+                let b = advance(&mut search, 1);
+                assert_eq!(b.dropped, 0);
+                hits.extend(
+                    b.found
+                        .into_iter()
+                        .map(|f| (f.lane, f.step, f.power, f.group)),
+                );
+                check_lanes(&search, base);
+            }
+            hits.sort_unstable();
+            assert_eq!(hits, expected, "mode {mode}, patterns {pats}");
+        }
+    }
+}

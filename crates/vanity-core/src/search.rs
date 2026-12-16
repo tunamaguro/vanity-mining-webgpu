@@ -165,6 +165,7 @@ pub struct Search {
     threads: u32,
     batch: u32,
     position: u64,
+    orbit: bool,
 }
 
 impl Search {
@@ -220,6 +221,21 @@ impl Search {
         threads: u32,
         batch: u32,
     ) -> Result<Self> {
+        Self::with_benchmark_orbit(gpu, patterns, base, threads, batch, 0).await
+    }
+
+    /// Benchmark only. Mode 0 preserves the regular search. Modes 2 and 3
+    /// change the slot-to-scalar map and require batch = 64.
+    #[doc(hidden)]
+    pub async fn with_benchmark_orbit(
+        gpu: &Gpu,
+        patterns: Patterns,
+        base: Scalar,
+        threads: u32,
+        batch: u32,
+        mode: u32,
+    ) -> Result<Self> {
+        assert!(mode == 0 || (matches!(mode, 2 | 3) && batch == 64));
         assert!(
             (1..=MAX_THREADS).contains(&threads),
             "a search needs 1 to {MAX_THREADS} lanes, not {threads}"
@@ -248,15 +264,19 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let table_bytes = if mode == 0 {
+            let words: Vec<u32> = table_points(batch)
+                .iter()
+                .flat_map(fe_point_words)
+                .collect();
+            to_bytes(&words)
+        } else {
+            const TABLE: [u32; 233 * 12] = include!("orbit_table.in");
+            to_bytes(&TABLE)
+        };
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
-            contents: &to_bytes(
-                table_points(batch)
-                    .iter()
-                    .flat_map(fe_point_words)
-                    .collect::<Vec<u32>>()
-                    .as_slice(),
-            ),
+            contents: &table_bytes,
             usage: wgpu::BufferUsages::UNIFORM,
         });
         // The count, then HIT_CAPACITY hits.
@@ -310,7 +330,7 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
+        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch, mode).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -328,6 +348,7 @@ impl Search {
             threads,
             batch,
             position: 0,
+            orbit: mode != 0,
         })
     }
 
@@ -382,14 +403,30 @@ impl Search {
     }
 
     /// The secret key of lane `thread` after `step` keys, times λ^power:
-    /// λ^power · (k + thread·2^64 + step) (mod n).
+    /// λ^power · (k + thread·2^64 + step) (mod n) in normal searches.
+    /// For the experimental kernel, step instead names a slot in a 127-point round.
     ///
     /// # Panics
     ///
     /// If `power` is above 2.
     pub fn secret_key(&self, thread: u32, step: u64, power: u8) -> Scalar {
         assert!(power < 3, "λ has order 3, so powers are 0, 1 or 2");
-        let key = self.base + Scalar::from_u128((u128::from(thread) << 64) | u128::from(step));
+        let lane = u128::from(thread) << 64;
+        let key = if self.orbit {
+            let pos = step % 127;
+            let c = self.base + Scalar::from_u128(lane + u128::from(step - pos) + 63);
+            let distance = pos.abs_diff(63);
+            if distance == 0 {
+                c
+            } else {
+                let i = (63 - distance) / 21;
+                let j = distance + 21 * i;
+                let d = (0..i).fold(Scalar::from(j), |v, _| v * lambda());
+                if pos < 63 { c - d } else { c + d }
+            }
+        } else {
+            self.base + Scalar::from_u128(lane | u128::from(step))
+        };
         (0..power).fold(key, |key, _| key * lambda())
     }
 
@@ -533,8 +570,19 @@ async fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     patterns: &Patterns,
     batch: u32,
+    mode: u32,
 ) -> Result<wgpu::ComputePipeline> {
-    let constants = format!("const BATCH: u32 = {batch}u;\n");
+    let mut constants = format!("const BATCH: u32 = {batch}u;\n");
+    let kernel = if mode == 0 {
+        shader::SEARCH
+    } else {
+        constants.push_str(if mode == 2 {
+            "const ORBIT_TWO: bool = true;\n"
+        } else {
+            "const ORBIT_TWO: bool = false;\n"
+        });
+        include_str!("shaders/orbit.wgsl")
+    };
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
@@ -548,7 +596,7 @@ async fn create_pipeline(
         shader::FIELD,
         shader::POINT,
         matcher.as_str(),
-        shader::SEARCH,
+        kernel,
         check,
     ]
     .join("\n");
