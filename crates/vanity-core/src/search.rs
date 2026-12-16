@@ -582,12 +582,23 @@ async fn create_pipeline(
             "const ORBIT_TWO: bool = false;\n"
         });
         // Benchmark-only experiment switches, one character each (1 = on): SHARE_T,
-        // SHARE_SQR, SHARE_SLOPE, SELECT_FE. The default 1111 is commit 73155e8.
+        // SHARE_SQR, SHARE_SLOPE, SELECT_FE, SPLIT_INV, LATE_B. A missing character counts as 1
+        // for the first four and 0 for the rest; 1111 is commit 73155e8.
         let variant = std::env::var("VANITY_ORBIT_VARIANT").unwrap_or_else(|_| "1111".to_owned());
-        let flag = |i: usize| variant.as_bytes().get(i) != Some(&b'0');
-        for (i, name) in ["SHARE_T", "SHARE_SQR", "SHARE_SLOPE", "SELECT_FE"]
-            .iter()
-            .enumerate()
+        let flag = |i: usize| match variant.as_bytes().get(i) {
+            Some(c) => *c == b'1',
+            None => i < 4,
+        };
+        for (i, name) in [
+            "SHARE_T",
+            "SHARE_SQR",
+            "SHARE_SLOPE",
+            "SELECT_FE",
+            "SPLIT_INV",
+            "LATE_B",
+        ]
+        .iter()
+        .enumerate()
         {
             constants.push_str(&format!("const {name}: bool = {};\n", flag(i)));
         }

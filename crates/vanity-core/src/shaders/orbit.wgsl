@@ -112,12 +112,28 @@ fn search(
             let minus_xx = fe_sub(Fe(), xx);
             three_xx = fe_sub(fe_sub(xx, minus_xx), minus_xx);
         }
+        // SPLIT_INV: unroll the inverse into prod first (prod[q] = 1/(Y^2-Z_q^2)), so the
+        // point loop below only reads it.
+        if SPLIT_INV {
+            for (var q = groups; q > 0u; q--) {
+                let w = prod[q - 1u];
+                let r = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
+                inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(2u + (q - 1u) * 11u + 1u)));
+                prod[q - 1u][0] = vec2(r[0], r[1]);
+                prod[q - 1u][1] = vec2(r[2], r[3]);
+                prod[q - 1u][2] = vec2(r[4], r[5]);
+                prod[q - 1u][3] = vec2(r[6], r[7]);
+                prod[q - 1u][4] = vec2(r[8], r[9]);
+            }
+        }
         // The last iteration handles the centre, then advances to P + R.
         // Experiment flags (set by search.rs from VANITY_ORBIT_VARIANT, benchmark only):
         // SHARE_T: t_plus and t_minus from one fe_mul_wide in a loop.
         // SHARE_SQR: the H_i square and the slope squares share one fe_sqr (pass 0 makes H_i).
         // SHARE_SLOPE: the next-centre slope shares the fe_mul_wide of the other slopes.
         // SELECT_FE: pick t_plus / t_minus with select_fe instead of an if.
+        // SPLIT_INV: see above. LATE_B: load b at its use.
         // The trip counts come from params so that compilers keep the loops.
         let two = params.batch >> 5u;
         let three = params.batch / 21u;
@@ -129,9 +145,12 @@ fn search(
             var t_minus: Fe;
             if !next_centre {
                 let w = prod[q];
-                let r = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
-                    w[3].x, w[3].y, w[4].x, w[4].y));
-                inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(entry + 1u)));
+                var r = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y);
+                if !SPLIT_INV {
+                    r = fe_mul(inv, r);
+                    inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(entry + 1u)));
+                }
                 let z = orbit_get(entry);
                 // r = 1/(Y^2-Z^2), so t_plus = 1/(Y+Z), t_minus = 1/(Y-Z).
                 if SHARE_T {
@@ -161,9 +180,13 @@ fn search(
                 var b: Fe;
                 var h: Fe;
                 if next_centre {
-                    b = orbit_get(0u);
+                    if !LATE_B {
+                        b = orbit_get(0u);
+                    }
                 } else {
-                    b = orbit_get(at);
+                    if !LATE_B {
+                        b = orbit_get(at);
+                    }
                     if ORBIT_TWO && i == 2u {
                         h = remaining;
                     } else if !SHARE_SQR {
@@ -227,6 +250,10 @@ fn search(
                                 h = fe_sub_wide(sq, correction);
                             }
                             continue;
+                        }
+                        if LATE_B {
+                            // LATE_B: load b where it is used instead of keeping it across the passes.
+                            b = orbit_get(select(at, 0u, next_centre));
                         }
                         x = fe_sub2_raw(sq, p.x, b);
                         if next_centre || !CHECK_UNCARRIED_X {
