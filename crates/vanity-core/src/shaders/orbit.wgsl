@@ -6,8 +6,6 @@
 // standard affine kernel there is no fallback if a denominator vanishes.
 const HALF: u32 = BATCH - 1u;
 const KEYS: u32 = 2u * BATCH - 1u;
-// Steps of the backward pass for one group of Q (see search).
-const GROUP_STEPS: u32 = 13u;
 
 struct Params {
     // How many rounds of KEYS keys each lane moves on by in this dispatch.
@@ -52,6 +50,13 @@ fn orbit_get(index: u32) -> Fe {
     let b = tab_orbit[index][1];
     let c = tab_orbit[index][2];
     return Fe(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y);
+}
+
+fn select_fe(a: Fe, b: Fe, take_b: bool) -> Fe {
+    return Fe(select(a[0], b[0], take_b), select(a[1], b[1], take_b), select(a[2], b[2], take_b),
+        select(a[3], b[3], take_b), select(a[4], b[4], take_b), select(a[5], b[5], take_b),
+        select(a[6], b[6], take_b), select(a[7], b[7], take_b), select(a[8], b[8], take_b),
+        select(a[9], b[9], take_b));
 }
 
 fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
@@ -107,126 +112,109 @@ fn search(
             let minus_xx = fe_sub(Fe(), xx);
             three_xx = fe_sub(fe_sub(xx, minus_xx), minus_xx);
         }
-        // The field operations are inlined at every call site, so the rest of the round goes
-        // through one fe_mul_wide and one fe_sqr: each step picks their operands. Steps of a
-        // group, from the last group down to group 0:
-        //   0: r = inv * prod[q] (= 1/(Y^2-Z^2)), 1: inv *= Y^2-Z^2,
-        //   2: t_plus = r (Y-Z), 3: t_minus = r (Y+Z),
-        //   4 + 3i: H_i, 5 + 3i: slope t_plus H_i, 6 + 3i: slope t_minus H_i (i = 0, 1, 2).
-        // Then step 13 checks the centre, 14 takes the slope to R and 15 moves p on to P + R.
-        let group_steps = groups * GROUP_STEPS;
-        var r: Fe;
-        var t_plus: Fe;
-        var t_minus: Fe;
-        var h: Fe;
-        var remaining: Fe;
-        var slope: Fe;
-        var next_x: Fe;
-        for (var s = 0u; s < group_steps + 3u; s++) {
-            let tail = s >= group_steps;
-            let q = select(groups - 1u - s / GROUP_STEPS, 0u, tail);
-            let k = select(s % GROUP_STEPS, s - group_steps + GROUP_STEPS, tail);
+        // The last iteration handles the centre, then advances to P + R.
+        // Keep a single call site for check and the slope square.
+        // Code size matters more than a few multiplications here (the RTX 4080 starved for
+        // instructions with every call site inlined), so each field operation of the round
+        // has one call site: t_plus and t_minus come from one loop, and the H square, the
+        // two slopes and their squares share one pass loop. The trip counts come from
+        // params so that compilers keep the loops.
+        let two = params.batch >> 5u;
+        let three = params.batch / 21u;
+        for (var j = groups + 1u; j > 0u; j--) {
+            let next_centre = j == 1u;
+            let q = max(j, 2u) - 2u;
             let entry = 2u + q * 11u;
-            let in_triple = k >= 4u && k < GROUP_STEPS;
-            let i = (k - 4u) / 3u;
-            let phase = (k - 4u) % 3u;
-            let at = entry + 2u + 3u * i;
-            let is_h = in_triple && phase == 0u;
-            let is_slope = in_triple && phase != 0u;
-
-            var a = inv;
-            var b: Fe;
-            var has_mul = true;
-            if k == 0u {
+            var t_plus: Fe;
+            var t_minus: Fe;
+            if !next_centre {
                 let w = prod[q];
-                b = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y, w[4].x, w[4].y);
-            } else if k == 1u {
-                b = fe_sub_wide(yy, orbit_get(entry + 1u));
-            } else if k == 2u {
-                a = r;
-                b = fe_sub_wide(p.y, orbit_get(entry));
-            } else if k == 3u {
-                a = r;
-                b = fe_add_wide(p.y, orbit_get(entry));
-            } else if is_slope {
-                if phase == 1u {
-                    a = t_plus;
-                } else {
-                    a = t_minus;
-                }
-                b = h;
-            } else if k == GROUP_STEPS + 1u {
-                b = fe_sub_wide(orbit_get(1u), p.y);
-            } else if k == GROUP_STEPS + 2u {
-                a = slope;
-                b = fe_sub_wide(p.x, next_x);
-            } else {
-                has_mul = false;
-            }
-            var m: Fe;
-            if has_mul {
-                m = fe_mul_wide(a, b);
-            }
-            if k == 0u {
-                r = m;
-                remaining = three_xx;
-            } else if k == 1u {
-                inv = m;
-            } else if k == 2u {
-                t_plus = m;
-            } else if k == 3u {
-                t_minus = m;
-            } else if k == GROUP_STEPS + 2u {
-                p = FePoint(next_x, fe_sub(m, p.y));
-            }
-
-            // H_i = (X+b_i/2)^2 + 3*b_i^2/4, or for 2S H_2 = 3X^2 - H_0 - H_1.
-            var c = m;
-            var has_sqr = is_slope || k == GROUP_STEPS + 1u;
-            if is_h && !(ORBIT_TWO && i == 2u) {
-                has_sqr = true;
-                c = fe_sub(p.x, orbit_get(at + 1u));
-            }
-            var sq: Fe;
-            if has_sqr {
-                sq = fe_sqr(c);
-            }
-            if is_h {
-                if ORBIT_TWO {
-                    if i == 2u {
-                        h = remaining;
+                let r = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
+                inv = fe_mul_wide(inv, fe_sub_wide(yy, orbit_get(entry + 1u)));
+                let z = orbit_get(entry);
+                // r = 1/(Y^2-Z^2), so t_plus = 1/(Y+Z), t_minus = 1/(Y-Z).
+                for (var s = 0u; s < two; s++) {
+                    var d: Fe;
+                    if s == 0u {
+                        d = fe_sub_wide(p.y, z);
                     } else {
-                        h = fe_sub(sq, orbit_get(at + 2u));
-                        remaining = fe_sub(remaining, h);
+                        d = fe_add_wide(p.y, z);
                     }
+                    let t = fe_mul_wide(r, d);
+                    if s == 0u {
+                        t_plus = t;
+                    } else {
+                        t_minus = t;
+                    }
+                }
+            }
+            var remaining = three_xx;
+            let count_i = select(3u, 1u, next_centre);
+            for (var i = 0u; i < count_i; i++) {
+                let at = entry + 2u + 3u * i;
+                var b: Fe;
+                if next_centre {
+                    b = orbit_get(0u);
                 } else {
-                    h = fe_sub_wide(sq, orbit_get(at + 2u));
+                    b = orbit_get(at);
                 }
-            }
-
-            var x = p.x;
-            if is_slope || k == GROUP_STEPS + 1u {
-                var base_x = orbit_get(0u);
-                if is_slope {
-                    base_x = orbit_get(at);
+                var h: Fe;
+                // Pass 0 makes H_i (or, for the next centre, checks the centre itself);
+                // passes 1 and 2 are the signs.
+                for (var k = 0u; k < three; k++) {
+                    if next_centre && k == 1u {
+                        continue;
+                    }
+                    var x = p.x;
+                    var step = centre;
+                    if !(next_centre && k == 0u) {
+                        if k == 0u && ORBIT_TWO && i == 2u {
+                            h = remaining;
+                            continue;
+                        }
+                        var sq_in: Fe;
+                        var slope: Fe;
+                        if k == 0u {
+                            // H_i = (X+b_i/2)^2 + 3*b_i^2/4.
+                            sq_in = fe_sub(p.x, orbit_get(at + 1u));
+                        } else {
+                            var a = inv;
+                            var m: Fe;
+                            if next_centre {
+                                m = fe_sub_wide(orbit_get(1u), p.y);
+                            } else {
+                                a = select_fe(t_plus, t_minus, k == 2u);
+                                m = h;
+                            }
+                            slope = fe_mul_wide(a, m);
+                            sq_in = slope;
+                        }
+                        let sq = fe_sqr(sq_in);
+                        if k == 0u {
+                            let correction = orbit_get(at + 2u);
+                            if ORBIT_TWO {
+                                h = fe_sub(sq, correction);
+                                remaining = fe_sub(remaining, h);
+                            } else {
+                                h = fe_sub_wide(sq, correction);
+                            }
+                            continue;
+                        }
+                        x = fe_sub2_raw(sq, p.x, b);
+                        if next_centre || !CHECK_UNCARRIED_X {
+                            x = fe_spread2(x);
+                        }
+                        if next_centre {
+                            p = FePoint(x, fe_sub(fe_mul_wide(slope, fe_sub_wide(p.x, x)), p.y));
+                            continue;
+                        }
+                        let dist = 43u + q - 21u * i;
+                        step = select(centre + dist, centre - dist, k == 2u);
+                    }
+                    check(x, lane, step);
+                    flush_checks(local_index, next_centre);
                 }
-                x = fe_sub2_raw(sq, p.x, base_x);
-                if k == GROUP_STEPS + 1u || !CHECK_UNCARRIED_X {
-                    x = fe_spread2(x);
-                }
-                if k == GROUP_STEPS + 1u {
-                    slope = m;
-                    next_x = x;
-                }
-            }
-            if is_slope || k == GROUP_STEPS {
-                var step = centre;
-                if is_slope {
-                    let dist = 43u + q - 21u * i;
-                    step = select(centre + dist, centre - dist, phase == 2u);
-                }
-                check(x, lane, step);
-                flush_checks(local_index, k == GROUP_STEPS);
             }
         }
     }
