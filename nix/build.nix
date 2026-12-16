@@ -18,6 +18,8 @@ let
       (craneLib.fileset.commonCargoSources root)
       # Shaders are pulled in with include_str! / include_wgsl!.
       (lib.fileset.fileFilter (file: file.hasExt "wgsl") root)
+      # The orbit benchmark table is pulled in with include!.
+      ../crates/vanity-core/src/orbit_table.in
     ];
   };
 
