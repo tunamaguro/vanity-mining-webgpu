@@ -116,14 +116,6 @@ fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
 // that `check` left for later (only check_queued.wgsl does), come from check.wgsl,
 // check_queued.wgsl or check_candidates.wgsl (search.rs picks one).
 
-// t if c, else f, word by word.
-fn fe_select(f: Fe, t: Fe, c: bool) -> Fe {
-    return Fe(select(f[0], t[0], c), select(f[1], t[1], c), select(f[2], t[2], c),
-        select(f[3], t[3], c), select(f[4], t[4], c), select(f[5], t[5], c),
-        select(f[6], t[6], c), select(f[7], t[7], c), select(f[8], t[8], c),
-        select(f[9], t[9], c));
-}
-
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
 @compute @workgroup_size(64)
@@ -175,44 +167,49 @@ fn search(
 
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
-            let q = table_point(k);
-            // Every multiplication of this body at one call of fe_mul_wide, in four passes (part):
-            // inv * prod[k - 1] (1 / d[k]), inv * d[k] (the next inv), then one pass for each
-            // of C + kG and C - kG with its slope. Every call is a copy of the multiplication,
-            // and this body is what runs for every key. table[0] = KEYS G comes last, with no
-            // multiplications for inv: its first slope pass checks the centre C itself, and the
-            // second moves p on to the next centre. Nothing of the round is needed after that,
-            // so p can change in place.
-            let is_next = k == 0u;
-            var prev = inv;
-            if !is_next {
-                let w = prod[k - 1u];
-                prev = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y,
-                    w[4].x, w[4].y);
-            }
-            let d = fe_sub_wide(table_x(k), p.x);
             var inv_k = inv;
-            // (From a value the compiler cannot know, so that it keeps the loop.)
-            let first = select(0u, 2u, is_next) + min(batch, 1u) - 1u;
-            for (var part = first; part < 4u; part++) {
-                let sign = part - 2u;
+            if k > 0u {
+                let w = prod[k - 1u];
+                let prev = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y,
+                    w[4].x, w[4].y);
+                let d = fe_sub_wide(table_x(k), p.x);
+                // inv * prod[k - 1] and inv * d[k] at one call of fe_mul_wide, in a loop that a
+                // compiler cannot unroll (two = 2 here, as batch > 1): every call is a copy of
+                // the multiplication, and this loop's code is what runs for every key.
+                let two = min(batch, 2u);
+                for (var t = 0u; t < two; t++) {
+                    var b = prev;
+                    if t == 1u {
+                        b = d;
+                    }
+                    let r = fe_mul_wide(inv, b);
+                    if t == 0u {
+                        inv_k = r;
+                    } else {
+                        inv = r;
+                    }
+                }
+            }
+            let q = table_point(k);
+            // Two passes for every table entry, with one check between them (the shader stays
+            // small that way). For table[k] = kG they check C + kG, then C - kG, whose slope
+            // uses -q.y. table[0] = KEYS G comes last: the first pass checks the centre C
+            // itself, and the second moves p on to the next centre. Nothing of the round is
+            // needed after that, so p can change in place.
+            let is_next = k == 0u;
+            for (var sign = 0u; sign < 2u; sign++) {
                 let minus = sign == 1u && !is_next;
-                // The operands picked word by word (selects rather than branches: copies of
-                // whole Fe between branches cost moves where the multiplications run too).
-                let dy = fe_select(fe_sub_wide(q.y, p.y), fe_add_wide(q.y, p.y), minus);
-                let a = fe_select(inv_k, inv, part < 2u);
-                let b = fe_select(fe_select(dy, d, part == 1u), prev, part == 0u);
                 var x = p.x;
                 var step = centre;
                 if !(is_next && sign == 0u) {
-                    // For C - q the slope is negated, which squares to the same.
-                    let r = fe_mul_wide(a, b);
-                    inv_k = fe_select(inv_k, r, part == 0u);
-                    inv = fe_select(inv, r, part == 1u);
-                    if part < 2u {
-                        continue;
+                    var dy: Fe;
+                    if minus {
+                        dy = fe_add_wide(q.y, p.y);
+                    } else {
+                        dy = fe_sub_wide(q.y, p.y);
                     }
-                    let lambda = r;
+                    // For C - q this is minus the slope, which squares to the same.
+                    let lambda = fe_mul_wide(inv_k, dy);
                     // The top word and low bit estimates accept the wider limbs of this difference.
                     // The next centre and the full GPU checks need the usual bounds.
                     x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);
