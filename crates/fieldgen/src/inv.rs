@@ -48,6 +48,26 @@ fn p_limbs() -> [i64; IN] {
     })
 }
 
+/// p as coefficients of the 14-bit limbs, with only three that are not 0: p = 2^256 - 2^32 -
+/// 977, and 2^32 and 2^256 are 4 bits into limbs 2 and 18. d and e add md * p with these
+/// (-977 md to limb 0, -md << 4 to limb 2, md << 4 to limb 18) rather than with p's limbs,
+/// which would take a multiplication by md for every limb. It is the same integer, so the
+/// carried limbs come out the same.
+fn p_sparse() -> [i64; IN] {
+    let mut s = [0i64; IN];
+    s[0] = -977;
+    s[32 / IB as usize] -= 1 << (32 % IB);
+    s[256 / IB as usize] += 1 << (256 % IB);
+    debug_assert_eq!(
+        s.iter()
+            .enumerate()
+            .map(|(k, &c)| num_bigint::BigInt::from(c) << (IB as usize * k))
+            .sum::<num_bigint::BigInt>(),
+        num_bigint::BigInt::from(p())
+    );
+    s
+}
+
 /// Limb j of an Fe (bits 13 j and up) starts in limb i of the 14-bit limbs, s bits in.
 fn fe_limb_source(j: usize) -> (usize, u32) {
     let b = BITS as usize * j;
@@ -57,6 +77,7 @@ fn fe_limb_source(j: usize) -> (usize, u32) {
 /// The WGSL of fe_inv.
 pub fn fe_inv() -> String {
     let pl = p_limbs();
+    let ps = p_sparse();
     let p_inv = p_inv();
     let n = IN;
     // inv_limbs first, then fe_inv.
@@ -211,14 +232,22 @@ pub fn fe_inv() -> String {
                   carries: [&str; 2],
                   rows: [[&str; 2]; 2],
                   limbs: std::ops::Range<usize>| {
-        for (i, &p_i) in pl.iter().enumerate().take(limbs.end).skip(limbs.start) {
+        for (i, &p_i) in ps.iter().enumerate().take(limbs.end).skip(limbs.start) {
             let _ = writeln!(w, "        let {x}{i} = {};", limb(x, i));
             let _ = writeln!(w, "        let {y}{i} = {};", limb(y, i));
             for (c, [a, b]) in carries.iter().zip(rows) {
-                let extra = match *c {
-                    "cd" => format!(" + {p_i}i * md"),
-                    "ce" => format!(" + {p_i}i * me"),
-                    _ => String::new(),
+                let m = match *c {
+                    "cd" => "md",
+                    "ce" => "me",
+                    _ => "",
+                };
+                // p_i is 0 or +-2^4 past limb 0 (see p_sparse).
+                let extra = if m.is_empty() || p_i == 0 {
+                    String::new()
+                } else {
+                    assert!(p_i.unsigned_abs().is_power_of_two());
+                    let sign = if p_i < 0 { '-' } else { '+' };
+                    format!(" {sign} ({m} << {}u)", p_i.trailing_zeros())
                 };
                 let _ = writeln!(w, "        {c} += {a} * {x}{i} + {b} * {y}{i}{extra};");
             }
@@ -301,8 +330,8 @@ pub fn fe_inv() -> String {
     let _ = writeln!(w, "        var ce = q * d0 + r * e0;");
     let _ = writeln!(w, "        md -= ({p_inv}i * cd + md) & {IMASK}i;");
     let _ = writeln!(w, "        me -= ({p_inv}i * ce + me) & {IMASK}i;");
-    let _ = writeln!(w, "        cd = (cd + {}i * md) >> {IB}u;", pl[0]);
-    let _ = writeln!(w, "        ce = (ce + {}i * me) >> {IB}u;", pl[0]);
+    let _ = writeln!(w, "        cd = (cd - {}i * md) >> {IB}u;", -ps[0]);
+    let _ = writeln!(w, "        ce = (ce - {}i * me) >> {IB}u;", -ps[0]);
     update(
         &mut w,
         ("d", "e"),
