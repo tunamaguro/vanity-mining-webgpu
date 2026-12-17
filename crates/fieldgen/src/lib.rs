@@ -752,7 +752,7 @@ fn fe_mul(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", bounds);
-    let c = split_columns(&mut b, &x, &y, false);
+    let c = split_columns(&mut b, &x, &y, true);
     let r = reduce(&mut b, &c, High::Loose);
     ret(&mut b, &r);
     Generated {
@@ -1341,7 +1341,7 @@ fn fe_mul_wide(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", &wide_bounds(bounds));
-    let c = split_columns(&mut b, &x, &y, false);
+    let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
     let r = reduce(&mut b, &c, High::Carried(&WIDE_HIGH_RUNS));
     ret(&mut b, &r);
     Generated {
