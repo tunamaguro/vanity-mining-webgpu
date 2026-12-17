@@ -858,7 +858,7 @@ fn square_tops_cover_all_three_powers() {
     let compare = |cases: &[(Limbs, Limbs)]| -> TestCaseResult {
         let (slopes, centres): (Vec<_>, Vec<_>) = cases.iter().copied().unzip();
         let got = run_limbs(&kernel, &slopes, &centres);
-        for ((slope, centre), result) in cases.iter().zip(got.chunks_exact(8)) {
+        for ((slope, centre), result) in cases.iter().zip(got.as_chunks::<8>().0) {
             let mut x = (value(slope).pow(2) + 2u32 * &p - value(centre) % &p - &gx) % &p;
             for j in 0..3 {
                 let top = limbs::<8>(&x)[7];
