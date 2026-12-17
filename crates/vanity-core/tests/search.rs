@@ -148,6 +148,7 @@ fn check_hits(
     for rounds in rounds {
         let batch = advance(&mut search, rounds);
         assert_eq!(batch.dropped, 0, "no dispatch should overflow here");
+        check_lanes(&search, base);
         found.extend(batch.found);
     }
 
@@ -371,4 +372,35 @@ fn check_lanes(search: &Search, base: &BigUint) {
         &expected,
         &inputs,
     );
+}
+
+// Batch 64: independent positive hits at the ends and across the dispatch boundary.
+#[test]
+fn batch64_known_hits() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    for (kind, start, len) in [
+        ("prefix", 5, 8),
+        ("suffix", 57, 6),
+        ("contains", 22, 8),
+        ("contains", 55, 6),
+        ("suffix", 55, 8),
+    ] {
+        let mut groups = Vec::new();
+        for (lane, step, power) in [
+            (0, 0, 0),
+            (50, 126, 1),
+            (99, 127, 2),
+            (97, 253, 1),
+            (1, 63, 2),
+            (67, 190, 0),
+        ] {
+            let npub = npub_at(lane, step, power);
+            groups.push(format!("{kind}:{}", &npub[start..start + len]));
+        }
+        let refs: Vec<_> = groups.iter().map(String::as_str).collect();
+        check_hits(gpu, &refs, 64, [1, 1], 6);
+    }
+    check_hits(gpu, &["prefix:q"], 64, [1, 1], 100);
 }
