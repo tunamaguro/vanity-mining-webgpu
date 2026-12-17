@@ -1335,7 +1335,8 @@ fn inv_limbs(a: U256) -> Fe {
 // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^14, then applies it to f, g
 // and to d, e (which keep d * a = f and e * a = g mod p), each
 // divided by 2^14: one limb shifted out. For d and e, a multiple of p is added first
-// to make that division exact.
+// to make that division exact, as md * (2^256 - 2^32 - 977): terms on limbs 0, 2 and
+// 18 only, not a multiplication by md on every limb.
 // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:
 // a divstep only negates, adds, masks and doubles rows, which does both entries at once.
 //
@@ -1345,9 +1346,10 @@ fn inv_limbs(a: U256) -> Fe {
 //
 // All the arithmetic is in i32, which holds every value. A step of a carry chain adds
 // u * x + v * y for limbs x and y below 2^14 (less than 2^28 in size, as
-// |u| + |v| <= 2^14), for d and e a limb of p times md or me (less than
-// 2^14 * 2^15), and the carry (less than 2^16): below 2^30 in size. The top limbs, the
-// only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as
+// |u| + |v| <= 2^14), for d and e 977 or 2^4 times md or me (less than
+// 2^10 * 2^15), and the carry (less than 2^16 in size): below 2^30 in size. The top
+// limbs, the only signed ones, stay small: f and g are at most p in size, and d and e in
+// (-2p, p), as
 // libsecp256k1's doc/safegcd_implementation.md shows. Only the products with 2767
 // (p^-1 mod 2^14) wrap, and only their low 14 bits are used.
 //

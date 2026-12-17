@@ -101,7 +101,8 @@ pub fn fe_inv() -> String {
          // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS}, then applies it to f, g\n\
          // and to d, e (which keep d * a = f and e * a = g mod p), each\n\
          // divided by 2^{STEPS}: one limb shifted out. For d and e, a multiple of p is added first\n\
-         // to make that division exact.\n\
+         // to make that division exact, as md * (2^256 - 2^32 - 977): terms on limbs 0, 2 and\n\
+         // 18 only, not a multiplication by md on every limb.\n\
          // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:\n\
          // a divstep only negates, adds, masks and doubles rows, which does both entries at once.\n\
          //\n\
@@ -111,9 +112,10 @@ pub fn fe_inv() -> String {
          //\n\
          // All the arithmetic is in i32, which holds every value. A step of a carry chain adds\n\
          // u * x + v * y for limbs x and y below 2^{IB} (less than 2^{two_ib} in size, as\n\
-         // |u| + |v| <= 2^{STEPS}), for d and e a limb of p times md or me (less than\n\
-         // 2^{IB} * 2^{ib_1}), and the carry (less than 2^16): below 2^30 in size. The top limbs, the\n\
-         // only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as\n\
+         // |u| + |v| <= 2^{STEPS}), for d and e 977 or 2^4 times md or me (less than\n\
+         // 2^10 * 2^{ib_1}), and the carry (less than 2^16 in size): below 2^30 in size. The top\n\
+         // limbs, the only signed ones, stay small: f and g are at most p in size, and d and e in\n\
+         // (-2p, p), as\n\
          // libsecp256k1's doc/safegcd_implementation.md shows. Only the products with {p_inv}\n\
          // (p^-1 mod 2^{STEPS}) wrap, and only their low {IB} bits are used.\n\
          //\n\
