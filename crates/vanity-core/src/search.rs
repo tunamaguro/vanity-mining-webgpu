@@ -164,6 +164,7 @@ pub struct Search {
     base: Scalar,
     threads: u32,
     batch: u32,
+    square_filter: bool,
     position: u64,
 }
 
@@ -248,10 +249,11 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        // Experimental path. The Intel backends regressed with the extra square.
-        let square_filter = batch == 64
-            && matcher::reports_candidates(&patterns)
-            && gpu.adapter.get_info().vendor == 0x10de;
+        let square_filter = square_filter(
+            batch,
+            matcher::reports_candidates(&patterns),
+            gpu.adapter.get_info().vendor,
+        );
         let words = table_words(batch, square_filter);
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
@@ -327,6 +329,7 @@ impl Search {
             base,
             threads,
             batch,
+            square_filter,
             position: 0,
         })
     }
@@ -359,6 +362,11 @@ impl Search {
     /// Field elements per thread that share one inversion.
     pub fn batch(&self) -> u32 {
         self.batch
+    }
+
+    /// Whether the kernel rules candidates out from the slope's square (check_slope.wgsl).
+    pub fn square_filter(&self) -> bool {
+        self.square_filter
     }
 
     /// Keys per lane and round: 2·batch − 1 points, and each point is 3 keys (λ^0, λ^1 and λ^2
@@ -690,6 +698,17 @@ fn lambda() -> Scalar {
 /// The key of lane 0's first centre: the middle of its first round.
 fn centre(base: Scalar, batch: u32) -> Scalar {
     base + Scalar::from(u64::from(batch - 1))
+}
+
+/// Experimental switch for measurements: `VANITY_SQUARE_FILTER` = `auto` (default: NVIDIA, batch
+/// 64 and candidate reports only), `on` (any batch and vendor with candidate reports) or `off`.
+fn square_filter(batch: u32, reports_candidates: bool, vendor: u32) -> bool {
+    match std::env::var("VANITY_SQUARE_FILTER").as_deref() {
+        Ok("on") => reports_candidates,
+        Ok("off") => false,
+        // The Intel backends regressed with the extra square.
+        _ => batch == 64 && reports_candidates && vendor == 0x10de,
+    }
 }
 
 /// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for

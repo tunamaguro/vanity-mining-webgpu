@@ -380,6 +380,23 @@ fn batch64_known_hits() {
     let Some(gpu) = common::gpu() else {
         return;
     };
+    known_hits(gpu, 64);
+}
+
+// The same for the batches the square filter is measured at (VANITY_SQUARE_FILTER=on).
+#[test]
+fn batch96_128_known_hits() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    for batch in [96, 128] {
+        known_hits(gpu, batch);
+    }
+}
+
+fn known_hits(gpu: &vanity_core::gpu::Gpu, batch: u32) {
+    let keys_per_round = u64::from(2 * batch - 1);
+    let half = u64::from(batch - 1);
     for (kind, start, len) in [
         ("prefix", 5, 8),
         ("suffix", 57, 6),
@@ -390,17 +407,19 @@ fn batch64_known_hits() {
         let mut groups = Vec::new();
         for (lane, step, power) in [
             (0, 0, 0),
-            (50, 126, 1),
-            (99, 127, 2),
-            (97, 253, 1),
-            (1, 63, 2),
-            (67, 190, 0),
+            (50, keys_per_round - 1, 1),
+            (99, keys_per_round, 2),
+            (97, 2 * keys_per_round - 1, 1),
+            (1, half, 2),
+            (67, keys_per_round + half, 0),
         ] {
             let npub = npub_at(lane, step, power);
             groups.push(format!("{kind}:{}", &npub[start..start + len]));
         }
         let refs: Vec<_> = groups.iter().map(String::as_str).collect();
-        check_hits(gpu, &refs, 64, [1, 1], 6);
+        check_hits(gpu, &refs, batch, [1, 1], 6);
     }
-    check_hits(gpu, &["prefix:q"], 64, [1, 1], 100);
+    let search = new_search(gpu, &patterns(&["prefix:q"]), &bases()[0], batch);
+    eprintln!("batch {batch}: square filter {}", search.square_filter());
+    check_hits(gpu, &["prefix:q"], batch, [1, 1], 100);
 }
