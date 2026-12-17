@@ -442,15 +442,7 @@ impl Search {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.dispatch_workgroups(
-                self.threads.div_ceil(if self.batch == 64 {
-                    2 * WORKGROUP_SIZE
-                } else {
-                    WORKGROUP_SIZE
-                }),
-                1,
-                1,
-            );
+            pass.dispatch_workgroups(self.threads.div_ceil(WORKGROUP_SIZE), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.hits, 0, &self.hits_readback, 0, self.hits.size());
         self.queue.submit([encoder.finish()]);
@@ -542,15 +534,7 @@ async fn create_pipeline(
     patterns: &Patterns,
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
-    let trial = batch == 64;
-    let entries = if trial { 64 } else { batch };
-    let constants =
-        format!("const BATCH: u32 = {batch}u;\nconst TABLE_ENTRIES: u32 = {entries}u;\n");
-    let walk = if trial {
-        include_str!("shaders/trial.wgsl")
-    } else {
-        include_str!("shaders/walk.wgsl")
-    };
+    let constants = format!("const BATCH: u32 = {batch}u;\n");
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
@@ -565,7 +549,6 @@ async fn create_pipeline(
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
-        walk,
         check,
     ]
     .join("\n");
