@@ -170,25 +170,9 @@ fn search(
             var inv_k = inv;
             if k > 0u {
                 let w = prod[k - 1u];
-                let prev = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y,
-                    w[4].x, w[4].y);
-                let d = fe_sub_wide(table_x(k), p.x);
-                // inv * prod[k - 1] and inv * d[k] at one call of fe_mul_wide, in a loop that a
-                // compiler cannot unroll (two = 2 here, as batch > 1): every call is a copy of
-                // the multiplication, and this loop's code is what runs for every key.
-                let two = min(batch, 2u);
-                for (var t = 0u; t < two; t++) {
-                    var b = prev;
-                    if t == 1u {
-                        b = d;
-                    }
-                    let r = fe_mul_wide(inv, b);
-                    if t == 0u {
-                        inv_k = r;
-                    } else {
-                        inv = r;
-                    }
-                }
+                inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
+                inv = fe_mul_wide(inv, fe_sub_wide(table_x(k), p.x));
             }
             let q = table_point(k);
             // Two passes for every table entry, with one check between them (the shader stays
