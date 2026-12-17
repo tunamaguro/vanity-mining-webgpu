@@ -177,15 +177,17 @@ fn search(
             let q = table_point(k);
             // Two passes for every table entry, with one check between them (the shader stays
             // small that way). For table[k] = kG they check C + kG, then C - kG, whose slope
-            // uses -q.y. table[0] = KEYS G comes last: the first pass checks the centre C
-            // itself, and the second moves p on to the next centre. Nothing of the round is
-            // needed after that, so p can change in place.
+            // uses -q.y. table[0] = KEYS G comes last, with one pass that checks the centre C
+            // itself.
             let is_next = k == 0u;
             for (var sign = 0u; sign < 2u; sign++) {
-                let minus = sign == 1u && !is_next;
+                if is_next && sign == 1u {
+                    break;
+                }
+                let minus = sign == 1u;
                 var x = p.x;
                 var step = centre;
-                if !(is_next && sign == 0u) {
+                if !is_next {
                     var dy: Fe;
                     if minus {
                         dy = fe_add_wide(q.y, p.y);
@@ -195,14 +197,10 @@ fn search(
                     // For C - q this is minus the slope, which squares to the same.
                     let lambda = fe_mul_wide(inv_k, dy);
                     // The top word and low bit estimates accept the wider limbs of this difference.
-                    // The next centre and the full GPU checks need the usual bounds.
+                    // The full GPU checks need the usual bounds.
                     x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);
-                    if is_next || !CHECK_UNCARRIED_X {
+                    if !CHECK_UNCARRIED_X {
                         x = fe_spread2(x);
-                    }
-                    if is_next {
-                        p = FePoint(x, fe_sub(fe_mul_wide(lambda, fe_sub_wide(p.x, x)), p.y));
-                        continue;
                     }
                     step = select(centre + k, centre - k, minus);
                 }
@@ -212,6 +210,14 @@ fn search(
                 flush_checks(local_index, is_next);
             }
         }
+        // The next centre, C + KEYS G = C + table[0], with inv = 1 / (table[0].x - C.x) as the
+        // loop leaves it. It is worked out after the loop rather than in a last pass of it, so
+        // that the code of the loop, which runs for every key, holds one multiplication less
+        // (the one of y).
+        let q = table_point(0u);
+        let lambda = fe_mul_wide(inv, fe_sub_wide(q.y, p.y));
+        let x = fe_spread2(fe_sub2_raw(fe_sqr(lambda), p.x, q.x));
+        p = FePoint(x, fe_sub(fe_mul_wide(lambda, fe_sub_wide(p.x, x)), p.y));
     }
     if has_lane {
         points[lane] = canonical_point(p);
