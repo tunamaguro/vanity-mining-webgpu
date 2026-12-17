@@ -500,6 +500,17 @@ fn first_test(places: &[Vec<Compare>]) -> Option<String> {
             }
             (!parts.is_empty()).then(|| parts.join(" & "))
         }
+        many if single_checksum_tail(many) => {
+            // The gate of the places in x, or the first step of the checksum's bits. Without
+            // a first test, every x went on to the rest of the match, and a warp ran the gate
+            // and two steps of checksum bits for each of the three x one at a time.
+            let (last, rest) = many.split_last().unwrap();
+            let gate = contains_gate(rest)?;
+            let mut parts: Vec<String> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
+            let (_, checksum) = split(last);
+            parts.push(format!("({})", checksum_steps(&checksum).first()?));
+            Some(parts.join(" | "))
+        }
         many => contains_gate(many).map(|gate| {
             let parts: Vec<_> = gate.iter().map(|&c| format!("({})", all(&[c]))).collect();
             parts.join(" | ")
@@ -563,11 +574,20 @@ fn write_condition(w: &mut String, places: &[Vec<Compare>], skip: Option<usize>)
             // Keep the OR inside this condition. On failure of the payload
             // check, try the six checksum characters as a single suffix.
             let (last, rest) = many.split_last().unwrap();
+            // With `passed`, x passed the first test (the gate of `rest` or the first step of
+            // `last`'s checksum bits): only those go on.
+            if let Some(passed) = &passed {
+                let _ = writeln!(w, "            holds = {passed};");
+                let _ = writeln!(w, "            if holds {{");
+            }
             write_condition(w, rest, None);
             let _ = writeln!(w, "            if !holds {{");
             let _ = writeln!(w, "                holds = true;");
             write_condition(w, std::slice::from_ref(last), None);
             let _ = writeln!(w, "            }}");
+            if passed.is_some() {
+                let _ = writeln!(w, "            }}");
+            }
         }
         many => {
             // First rule out as many places as possible using x alone. Only the full
