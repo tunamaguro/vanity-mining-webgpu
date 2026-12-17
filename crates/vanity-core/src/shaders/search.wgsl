@@ -165,6 +165,7 @@ fn search(
         // and the UHD 770 spent 12 to 16% of its memory accesses on it.)
         var inv = fe_inv(acc);
 
+        let passes = min(batch, 1u) + 1u;
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
             var inv_k = inv;
@@ -181,7 +182,9 @@ fn search(
             // itself, and the second moves p on to the next centre. Nothing of the round is
             // needed after that, so p can change in place.
             let is_next = k == 0u;
-            for (var sign = 0u; sign < 2u; sign++) {
+            // (Its trip count is 2, from a value the compiler cannot know, so that it keeps one
+            // copy of the pass rather than unrolling it into two.)
+            for (var sign = 0u; sign < passes; sign++) {
                 let minus = sign == 1u && !is_next;
                 var x = p.x;
                 var step = centre;
