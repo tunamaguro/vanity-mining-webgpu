@@ -1335,8 +1335,7 @@ fn inv_limbs(a: U256) -> Fe {
 // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^14, then applies it to f, g
 // and to d, e (which keep d * a = f and e * a = g mod p), each
 // divided by 2^14: one limb shifted out. For d and e, a multiple of p is added first
-// to make that division exact, as md * (2^256 - 2^32 - 977): terms on limbs 0, 2 and
-// 18 only, not a multiplication by md on every limb.
+// to make that division exact.
 // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:
 // a divstep only negates, adds, masks and doubles rows, which does both entries at once.
 //
@@ -1346,10 +1345,9 @@ fn inv_limbs(a: U256) -> Fe {
 //
 // All the arithmetic is in i32, which holds every value. A step of a carry chain adds
 // u * x + v * y for limbs x and y below 2^14 (less than 2^28 in size, as
-// |u| + |v| <= 2^14), for d and e 977 or 2^4 times md or me (less than
-// 2^10 * 2^15), and the carry (less than 2^16 in size): below 2^30 in size. The top
-// limbs, the only signed ones, stay small: f and g are at most p in size, and d and e in
-// (-2p, p), as
+// |u| + |v| <= 2^14), for d and e a limb of p times md or me (less than
+// 2^14 * 2^15), and the carry (less than 2^16): below 2^30 in size. The top limbs, the
+// only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as
 // libsecp256k1's doc/safegcd_implementation.md shows. Only the products with 2767
 // (p^-1 mod 2^14) wrap, and only their low 14 bits are used.
 //
@@ -1630,20 +1628,20 @@ fn fe_inv(a: Fe) -> Fe {
         var ce = q * d0 + r * e0;
         md -= (2767i * cd + md) & 16383i;
         me -= (2767i * ce + me) & 16383i;
-        cd = (cd - 977i * md) >> 14u;
-        ce = (ce - 977i * me) >> 14u;
+        cd = (cd + 15407i * md) >> 14u;
+        ce = (ce + 15407i * me) >> 14u;
         let d1 = i32(d[0] >> 16u);
         let e1 = i32(e[0] >> 16u);
-        cd += u * d1 + v * e1;
-        ce += q * d1 + r * e1;
+        cd += u * d1 + v * e1 + 16383i * md;
+        ce += q * d1 + r * e1 + 16383i * me;
         let nd0 = cd & 16383i;
         cd >>= 14u;
         let ne0 = ce & 16383i;
         ce >>= 14u;
         let d2 = i32(d[1] & 0xffffu);
         let e2 = i32(e[1] & 0xffffu);
-        cd += u * d2 + v * e2 - (md << 4u);
-        ce += q * d2 + r * e2 - (me << 4u);
+        cd += u * d2 + v * e2 + 16367i * md;
+        ce += q * d2 + r * e2 + 16367i * me;
         let nd1 = cd & 16383i;
         cd >>= 14u;
         let ne1 = ce & 16383i;
@@ -1652,16 +1650,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we0 = u32(ne0) | (u32(ne1) << 16u);
         let d3 = i32(d[1] >> 16u);
         let e3 = i32(e[1] >> 16u);
-        cd += u * d3 + v * e3;
-        ce += q * d3 + r * e3;
+        cd += u * d3 + v * e3 + 16383i * md;
+        ce += q * d3 + r * e3 + 16383i * me;
         let nd2 = cd & 16383i;
         cd >>= 14u;
         let ne2 = ce & 16383i;
         ce >>= 14u;
         let d4 = i32(d[2] & 0xffffu);
         let e4 = i32(e[2] & 0xffffu);
-        cd += u * d4 + v * e4;
-        ce += q * d4 + r * e4;
+        cd += u * d4 + v * e4 + 16383i * md;
+        ce += q * d4 + r * e4 + 16383i * me;
         let nd3 = cd & 16383i;
         cd >>= 14u;
         let ne3 = ce & 16383i;
@@ -1670,16 +1668,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we1 = u32(ne2) | (u32(ne3) << 16u);
         let d5 = i32(d[2] >> 16u);
         let e5 = i32(e[2] >> 16u);
-        cd += u * d5 + v * e5;
-        ce += q * d5 + r * e5;
+        cd += u * d5 + v * e5 + 16383i * md;
+        ce += q * d5 + r * e5 + 16383i * me;
         let nd4 = cd & 16383i;
         cd >>= 14u;
         let ne4 = ce & 16383i;
         ce >>= 14u;
         let d6 = i32(d[3] & 0xffffu);
         let e6 = i32(e[3] & 0xffffu);
-        cd += u * d6 + v * e6;
-        ce += q * d6 + r * e6;
+        cd += u * d6 + v * e6 + 16383i * md;
+        ce += q * d6 + r * e6 + 16383i * me;
         let nd5 = cd & 16383i;
         cd >>= 14u;
         let ne5 = ce & 16383i;
@@ -1688,16 +1686,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we2 = u32(ne4) | (u32(ne5) << 16u);
         let d7 = i32(d[3] >> 16u);
         let e7 = i32(e[3] >> 16u);
-        cd += u * d7 + v * e7;
-        ce += q * d7 + r * e7;
+        cd += u * d7 + v * e7 + 16383i * md;
+        ce += q * d7 + r * e7 + 16383i * me;
         let nd6 = cd & 16383i;
         cd >>= 14u;
         let ne6 = ce & 16383i;
         ce >>= 14u;
         let d8 = i32(d[4] & 0xffffu);
         let e8 = i32(e[4] & 0xffffu);
-        cd += u * d8 + v * e8;
-        ce += q * d8 + r * e8;
+        cd += u * d8 + v * e8 + 16383i * md;
+        ce += q * d8 + r * e8 + 16383i * me;
         let nd7 = cd & 16383i;
         cd >>= 14u;
         let ne7 = ce & 16383i;
@@ -1706,16 +1704,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we3 = u32(ne6) | (u32(ne7) << 16u);
         let d9 = i32(d[4] >> 16u);
         let e9 = i32(e[4] >> 16u);
-        cd += u * d9 + v * e9;
-        ce += q * d9 + r * e9;
+        cd += u * d9 + v * e9 + 16383i * md;
+        ce += q * d9 + r * e9 + 16383i * me;
         let nd8 = cd & 16383i;
         cd >>= 14u;
         let ne8 = ce & 16383i;
         ce >>= 14u;
         let d10 = i32(d[5] & 0xffffu);
         let e10 = i32(e[5] & 0xffffu);
-        cd += u * d10 + v * e10;
-        ce += q * d10 + r * e10;
+        cd += u * d10 + v * e10 + 16383i * md;
+        ce += q * d10 + r * e10 + 16383i * me;
         let nd9 = cd & 16383i;
         cd >>= 14u;
         let ne9 = ce & 16383i;
@@ -1724,16 +1722,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we4 = u32(ne8) | (u32(ne9) << 16u);
         let d11 = i32(d[5] >> 16u);
         let e11 = i32(e[5] >> 16u);
-        cd += u * d11 + v * e11;
-        ce += q * d11 + r * e11;
+        cd += u * d11 + v * e11 + 16383i * md;
+        ce += q * d11 + r * e11 + 16383i * me;
         let nd10 = cd & 16383i;
         cd >>= 14u;
         let ne10 = ce & 16383i;
         ce >>= 14u;
         let d12 = i32(d[6] & 0xffffu);
         let e12 = i32(e[6] & 0xffffu);
-        cd += u * d12 + v * e12;
-        ce += q * d12 + r * e12;
+        cd += u * d12 + v * e12 + 16383i * md;
+        ce += q * d12 + r * e12 + 16383i * me;
         let nd11 = cd & 16383i;
         cd >>= 14u;
         let ne11 = ce & 16383i;
@@ -1742,16 +1740,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we5 = u32(ne10) | (u32(ne11) << 16u);
         let d13 = i32(d[6] >> 16u);
         let e13 = i32(e[6] >> 16u);
-        cd += u * d13 + v * e13;
-        ce += q * d13 + r * e13;
+        cd += u * d13 + v * e13 + 16383i * md;
+        ce += q * d13 + r * e13 + 16383i * me;
         let nd12 = cd & 16383i;
         cd >>= 14u;
         let ne12 = ce & 16383i;
         ce >>= 14u;
         let d14 = i32(d[7] & 0xffffu);
         let e14 = i32(e[7] & 0xffffu);
-        cd += u * d14 + v * e14;
-        ce += q * d14 + r * e14;
+        cd += u * d14 + v * e14 + 16383i * md;
+        ce += q * d14 + r * e14 + 16383i * me;
         let nd13 = cd & 16383i;
         cd >>= 14u;
         let ne13 = ce & 16383i;
@@ -1760,16 +1758,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we6 = u32(ne12) | (u32(ne13) << 16u);
         let d15 = i32(d[7] >> 16u);
         let e15 = i32(e[7] >> 16u);
-        cd += u * d15 + v * e15;
-        ce += q * d15 + r * e15;
+        cd += u * d15 + v * e15 + 16383i * md;
+        ce += q * d15 + r * e15 + 16383i * me;
         let nd14 = cd & 16383i;
         cd >>= 14u;
         let ne14 = ce & 16383i;
         ce >>= 14u;
         let d16 = i32(d[8] & 0xffffu);
         let e16 = i32(e[8] & 0xffffu);
-        cd += u * d16 + v * e16;
-        ce += q * d16 + r * e16;
+        cd += u * d16 + v * e16 + 16383i * md;
+        ce += q * d16 + r * e16 + 16383i * me;
         let nd15 = cd & 16383i;
         cd >>= 14u;
         let ne15 = ce & 16383i;
@@ -1778,16 +1776,16 @@ fn fe_inv(a: Fe) -> Fe {
         let we7 = u32(ne14) | (u32(ne15) << 16u);
         let d17 = i32(d[8] >> 16u);
         let e17 = i32(e[8] >> 16u);
-        cd += u * d17 + v * e17;
-        ce += q * d17 + r * e17;
+        cd += u * d17 + v * e17 + 16383i * md;
+        ce += q * d17 + r * e17 + 16383i * me;
         let nd16 = cd & 16383i;
         cd >>= 14u;
         let ne16 = ce & 16383i;
         ce >>= 14u;
         let d18 = bitcast<i32>(d[9]);
         let e18 = bitcast<i32>(e[9]);
-        cd += u * d18 + v * e18 + (md << 4u);
-        ce += q * d18 + r * e18 + (me << 4u);
+        cd += u * d18 + v * e18 + 15i * md;
+        ce += q * d18 + r * e18 + 15i * me;
         let nd17 = cd & 16383i;
         cd >>= 14u;
         let ne17 = ce & 16383i;

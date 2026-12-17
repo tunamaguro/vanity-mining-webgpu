@@ -48,26 +48,6 @@ fn p_limbs() -> [i64; IN] {
     })
 }
 
-/// p as coefficients of the 14-bit limbs, with only three that are not 0: p = 2^256 - 2^32 -
-/// 977, and 2^32 and 2^256 are 4 bits into limbs 2 and 18. d and e add md * p with these
-/// (-977 md to limb 0, -md << 4 to limb 2, md << 4 to limb 18) rather than with p's limbs,
-/// which would take a multiplication by md for every limb. It is the same integer, so the
-/// carried limbs come out the same.
-fn p_sparse() -> [i64; IN] {
-    let mut s = [0i64; IN];
-    s[0] = -977;
-    s[32 / IB as usize] -= 1 << (32 % IB);
-    s[256 / IB as usize] += 1 << (256 % IB);
-    debug_assert_eq!(
-        s.iter()
-            .enumerate()
-            .map(|(k, &c)| num_bigint::BigInt::from(c) << (IB as usize * k))
-            .sum::<num_bigint::BigInt>(),
-        num_bigint::BigInt::from(p())
-    );
-    s
-}
-
 /// Limb j of an Fe (bits 13 j and up) starts in limb i of the 14-bit limbs, s bits in.
 fn fe_limb_source(j: usize) -> (usize, u32) {
     let b = BITS as usize * j;
@@ -77,7 +57,6 @@ fn fe_limb_source(j: usize) -> (usize, u32) {
 /// The WGSL of fe_inv.
 pub fn fe_inv() -> String {
     let pl = p_limbs();
-    let ps = p_sparse();
     let p_inv = p_inv();
     let n = IN;
     // inv_limbs first, then fe_inv.
@@ -101,8 +80,7 @@ pub fn fe_inv() -> String {
          // (u, v; q, r) with |u| + |v| and |q| + |r| at most 2^{STEPS}, then applies it to f, g\n\
          // and to d, e (which keep d * a = f and e * a = g mod p), each\n\
          // divided by 2^{STEPS}: one limb shifted out. For d and e, a multiple of p is added first\n\
-         // to make that division exact, as md * (2^256 - 2^32 - 977): terms on limbs 0, 2 and\n\
-         // 18 only, not a multiplication by md on every limb.\n\
+         // to make that division exact.\n\
          // While the divsteps run, each row of the matrix is one i32, u + v * 2^16 and q + r * 2^16:\n\
          // a divstep only negates, adds, masks and doubles rows, which does both entries at once.\n\
          //\n\
@@ -112,10 +90,9 @@ pub fn fe_inv() -> String {
          //\n\
          // All the arithmetic is in i32, which holds every value. A step of a carry chain adds\n\
          // u * x + v * y for limbs x and y below 2^{IB} (less than 2^{two_ib} in size, as\n\
-         // |u| + |v| <= 2^{STEPS}), for d and e 977 or 2^4 times md or me (less than\n\
-         // 2^10 * 2^{ib_1}), and the carry (less than 2^16 in size): below 2^30 in size. The top\n\
-         // limbs, the only signed ones, stay small: f and g are at most p in size, and d and e in\n\
-         // (-2p, p), as\n\
+         // |u| + |v| <= 2^{STEPS}), for d and e a limb of p times md or me (less than\n\
+         // 2^{IB} * 2^{ib_1}), and the carry (less than 2^16): below 2^30 in size. The top limbs, the\n\
+         // only signed ones, stay small: f and g are at most p in size, and d and e in (-2p, p), as\n\
          // libsecp256k1's doc/safegcd_implementation.md shows. Only the products with {p_inv}\n\
          // (p^-1 mod 2^{STEPS}) wrap, and only their low {IB} bits are used.\n\
          //\n\
@@ -234,22 +211,14 @@ pub fn fe_inv() -> String {
                   carries: [&str; 2],
                   rows: [[&str; 2]; 2],
                   limbs: std::ops::Range<usize>| {
-        for (i, &p_i) in ps.iter().enumerate().take(limbs.end).skip(limbs.start) {
+        for (i, &p_i) in pl.iter().enumerate().take(limbs.end).skip(limbs.start) {
             let _ = writeln!(w, "        let {x}{i} = {};", limb(x, i));
             let _ = writeln!(w, "        let {y}{i} = {};", limb(y, i));
             for (c, [a, b]) in carries.iter().zip(rows) {
-                let m = match *c {
-                    "cd" => "md",
-                    "ce" => "me",
-                    _ => "",
-                };
-                // p_i is 0 or +-2^4 past limb 0 (see p_sparse).
-                let extra = if m.is_empty() || p_i == 0 {
-                    String::new()
-                } else {
-                    assert!(p_i.unsigned_abs().is_power_of_two());
-                    let sign = if p_i < 0 { '-' } else { '+' };
-                    format!(" {sign} ({m} << {}u)", p_i.trailing_zeros())
+                let extra = match *c {
+                    "cd" => format!(" + {p_i}i * md"),
+                    "ce" => format!(" + {p_i}i * me"),
+                    _ => String::new(),
                 };
                 let _ = writeln!(w, "        {c} += {a} * {x}{i} + {b} * {y}{i}{extra};");
             }
@@ -332,8 +301,8 @@ pub fn fe_inv() -> String {
     let _ = writeln!(w, "        var ce = q * d0 + r * e0;");
     let _ = writeln!(w, "        md -= ({p_inv}i * cd + md) & {IMASK}i;");
     let _ = writeln!(w, "        me -= ({p_inv}i * ce + me) & {IMASK}i;");
-    let _ = writeln!(w, "        cd = (cd - {}i * md) >> {IB}u;", -ps[0]);
-    let _ = writeln!(w, "        ce = (ce - {}i * me) >> {IB}u;", -ps[0]);
+    let _ = writeln!(w, "        cd = (cd + {}i * md) >> {IB}u;", pl[0]);
+    let _ = writeln!(w, "        ce = (ce + {}i * me) >> {IB}u;", pl[0]);
     update(
         &mut w,
         ("d", "e"),
