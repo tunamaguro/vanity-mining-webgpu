@@ -752,7 +752,7 @@ fn fe_mul(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", bounds);
-    let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
+    let c = split_columns(&mut b, &x, &y, true);
     let r = reduce(&mut b, &c, High::Loose);
     ret(&mut b, &r);
     Generated {
@@ -1341,7 +1341,7 @@ fn fe_mul_wide(bounds: &[u64; N]) -> Generated {
     let mut b = Body::default();
     let x = param(&mut b, "a", bounds);
     let y = param(&mut b, "b", &wide_bounds(bounds));
-    let c = karatsuba_columns(&mut b, ("a", &x), ("b", &y));
+    let c = split_columns(&mut b, &x, &y, true);
     let r = reduce(&mut b, &c, High::Carried(&WIDE_HIGH_RUNS));
     ret(&mut b, &r);
     Generated {
@@ -1614,4 +1614,126 @@ fn fe_beta_to_u256(bounds: &[u64; N]) -> String {
          fn fe_beta_to_u256(a: Fe) -> U256 {{\n{}}}\n",
         b.out
     )
+}
+
+/// Three blocks of 7, 7, 6 limbs. Interpolation and evaluation can wrap.
+/// The final column bounds are exactly those of schoolbook multiplication.
+fn split_columns(b: &mut Body, x: &[V], y: &[V], toom: bool) -> Vec<V> {
+    let mut terms = vec![Vec::new(); 39];
+    let mut bind = |name: String, e: String| b.bind_wrapping(name, V { e, max: 0 }).e;
+    let mut blocks = Vec::new();
+    for (prefix, limbs) in [("x", x), ("y", y)] {
+        let mut values = vec![Vec::new(); 6];
+        for i in 0..7 {
+            let a = &limbs[i].e;
+            let m = &limbs[i + 7].e;
+            let h = limbs.get(i + 14).map_or("0u", |v| v.e.as_str());
+            values[0].push(a.clone());
+            if i < 6 {
+                values[4].push(h.to_owned());
+            }
+            if toom {
+                let even = bind(format!("{prefix}e{i}"), format!("{a} + {h}"));
+                values[1].push(bind(format!("{prefix}p{i}"), format!("{even} + {m}")));
+                values[2].push(bind(format!("{prefix}n{i}"), format!("{even} - {m}")));
+                values[3].push(bind(
+                    format!("{prefix}t{i}"),
+                    format!("{a} + 2u * {m} + 4u * {h}"),
+                ));
+            } else {
+                values[2].push(m.clone());
+                for (idx, l, r) in [
+                    (1, a.as_str(), m.as_str()),
+                    (3, m.as_str(), h),
+                    (5, a.as_str(), h),
+                ] {
+                    values[idx].push(bind(format!("{prefix}s{idx}_{i}"), format!("{l} + {r}")));
+                }
+            }
+        }
+        blocks.push(values);
+    }
+    for k in 0..13 {
+        let mut f = Vec::new();
+        for idx in 0..if toom { 5 } else { 6 } {
+            let (a, d) = (&blocks[0][idx], &blocks[1][idx]);
+            let products = (0..a.len())
+                .filter(|&i| i <= k && k - i < d.len())
+                .map(|i| format!("{} * {}", a[i], d[k - i]))
+                .collect::<Vec<_>>();
+            f.push(if products.is_empty() {
+                "0u".into()
+            } else {
+                bind(format!("f{idx}_{k}"), products.join(" + "))
+            });
+        }
+        let (z, u, v, t, h) = (&f[0], &f[1], &f[2], &f[3], &f[4]);
+        let (c1, c2, c3) = if toom {
+            // Division by two retains only 31 bits. For a wide operand use
+            // its top bits to choose the closest representative modulo 2^31.
+            let q = bind(format!("q{k}"), format!("(({u} + {v}) >> 1u) - {z} - {h}"));
+            let odd = bind(format!("odd{k}"), format!("{u} - {z} - {q} - {h}"));
+            let r = bind(
+                format!("odd3_{k}"),
+                format!("((({t} - {z} - 4u * {q} - 16u * {h}) >> 1u) - {odd}) * 0xaaaaaaabu"),
+            );
+            let mut lift = |idx: usize, expr: String| {
+                let mut max = 0;
+                let mut err = 0;
+                let mut approx = Vec::new();
+                for (i, a) in x.iter().enumerate() {
+                    for (j, d) in y.iter().enumerate() {
+                        if i / 7 + j / 7 == idx && i % 7 + j % 7 == k {
+                            max += a.max * d.max;
+                            err += a.max * 8191;
+                            approx.push(format!("{} * ({} >> 13u)", a.e, d.e));
+                        }
+                    }
+                }
+                let e = if max < 1 << 31 {
+                    format!("({expr}) & 0x7fffffffu")
+                } else {
+                    assert!(err < 1 << 30 && max < 1 << 32);
+                    let m = bind(
+                        format!("bias{idx}_{k}"),
+                        format!("({}) << 13u", approx.join(" + ")),
+                    );
+                    format!("{m} + ((({expr}) - {m} + 0x40000000u) & 0x7fffffffu) - 0x40000000u")
+                };
+                bind(format!("p{idx}_{k}"), e)
+            };
+            let a = lift(1, format!("{odd} - {r}"));
+            let c = lift(3, r);
+            let mid = bind(format!("p2_{k}"), format!("{u} - {z} - {a} - {c} - {h}"));
+            (a, mid, c)
+        } else {
+            (
+                format!("{u} - {z} - {v}"),
+                format!("{} - {z} - {h} + {v}", f[5]),
+                format!("{t} - {v} - {h}"),
+            )
+        };
+        for (idx, expr) in [z.clone(), c1, c2, c3, h.clone()].into_iter().enumerate() {
+            if let Some(col) = terms.get_mut(7 * idx + k) {
+                col.push(expr);
+            }
+        }
+    }
+    terms
+        .into_iter()
+        .enumerate()
+        .map(|(k, t)| {
+            let max = (0..N)
+                .filter(|&i| i <= k && k - i < N)
+                .map(|i| x[i].max * y[k - i].max)
+                .sum();
+            b.bind(
+                format!("c{k}"),
+                V {
+                    e: t.join(" + "),
+                    max,
+                },
+            )
+        })
+        .collect()
 }
