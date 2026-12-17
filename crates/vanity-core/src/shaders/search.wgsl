@@ -116,6 +116,14 @@ fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
 // that `check` left for later (only check_queued.wgsl does), come from check.wgsl,
 // check_queued.wgsl or check_candidates.wgsl (search.rs picks one).
 
+fn store_prod(prod: ptr<function, array<array<vec2<u32>, 5>, BATCH>>, j: u32, a: Fe) {
+    (*prod)[j][0] = vec2(a[0], a[1]);
+    (*prod)[j][1] = vec2(a[2], a[3]);
+    (*prod)[j][2] = vec2(a[4], a[5]);
+    (*prod)[j][3] = vec2(a[6], a[7]);
+    (*prod)[j][4] = vec2(a[8], a[9]);
+}
+
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
 @compute @workgroup_size(64)
@@ -144,35 +152,64 @@ fn search(
     for (var round = 0u; round < params.rounds; round++) {
         let centre = round * KEYS + HALF;
 
-        // prod[j] = d[0] * ... * d[j], with d[j] = table_x(j) - p.x.
-        var acc = fe_sub(table_x(0u), p.x);
-        prod[0][0] = vec2(acc[0], acc[1]);
-        prod[0][1] = vec2(acc[2], acc[3]);
-        prod[0][2] = vec2(acc[4], acc[5]);
-        prod[0][3] = vec2(acc[6], acc[7]);
-        prod[0][4] = vec2(acc[8], acc[9]);
+        // Two chains of products, one over the even j and one over the odd j:
+        // prod[j] = d[j % 2] * d[j % 2 + 2] * ... * d[j], with d[j] = table_x(j) - p.x. The two
+        // multiplications of a step do not wait for each other.
         let batch = params.batch;
-        for (var j = 1u; j < batch; j++) {
-            acc = fe_mul_wide(acc, fe_sub_wide(table_x(j), p.x));
-            prod[j][0] = vec2(acc[0], acc[1]);
-            prod[j][1] = vec2(acc[2], acc[3]);
-            prod[j][2] = vec2(acc[4], acc[5]);
-            prod[j][3] = vec2(acc[6], acc[7]);
-            prod[j][4] = vec2(acc[8], acc[9]);
+        var acc_even = fe_sub(table_x(0u), p.x);
+        store_prod(&prod, 0u, acc_even);
+        var acc_odd = acc_even;
+        if batch > 1u {
+            // (min: with a BATCH of 1, a constant index 1 would be out of bounds for DXC.)
+            acc_odd = fe_sub(table_x(min(1u, HALF)), p.x);
+            store_prod(&prod, 1u, acc_odd);
+        }
+        var m = 2u;
+        for (; m + 1u < batch; m += 2u) {
+            acc_even = fe_mul_wide(acc_even, fe_sub_wide(table_x(m), p.x));
+            acc_odd = fe_mul_wide(acc_odd, fe_sub_wide(table_x(m + 1u), p.x));
+            store_prod(&prod, m, acc_even);
+            store_prod(&prod, m + 1u, acc_odd);
+        }
+        if m < batch {
+            acc_even = fe_mul_wide(acc_even, fe_sub_wide(table_x(m), p.x));
+            store_prod(&prod, m, acc_even);
+        }
+        // One inversion for both: 1 / even = odd / (even * odd), and the other way round.
+        var both = acc_even;
+        if batch > 1u {
+            both = fe_mul(acc_even, acc_odd);
         }
         // p.y stays where it is through fe_inv. (Keeping it in this lane's slot of points
         // meanwhile only helped the RTX 4080 at a batch of 32; at 64 it made no difference there,
         // and the UHD 770 spent 12 to 16% of its memory accesses on it.)
-        var inv = fe_inv(acc);
+        let inv_both = fe_inv(both);
+        var inv_even = inv_both;
+        var inv_odd = inv_both;
+        if batch > 1u {
+            inv_even = fe_mul(inv_both, acc_odd);
+            inv_odd = fe_mul(inv_both, acc_even);
+        }
 
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
+            // 1 / prod[k] of k's chain.
+            let odd = (k & 1u) == 1u;
+            var inv = inv_even;
+            if odd {
+                inv = inv_odd;
+            }
             var inv_k = inv;
-            if k > 0u {
-                let w = prod[k - 1u];
+            if k > 1u {
+                let w = prod[k - 2u];
                 inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
                     w[3].x, w[3].y, w[4].x, w[4].y));
                 inv = fe_mul_wide(inv, fe_sub_wide(table_x(k), p.x));
+                if odd {
+                    inv_odd = inv;
+                } else {
+                    inv_even = inv;
+                }
             }
             let q = table_point(k);
             // Two passes for every table entry, with one check between them (the shader stays
