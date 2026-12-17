@@ -250,7 +250,10 @@ impl Search {
         });
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
-            contents: &to_bytes(&search_table(batch, batch == 64)),
+            contents: &to_bytes(&search_table(
+                batch,
+                batch == 64 && matcher::reports_candidates(&patterns),
+            )),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         // The count, then HIT_CAPACITY hits.
@@ -528,8 +531,8 @@ async fn create_pipeline(
     patterns: &Patterns,
     batch: u32,
 ) -> Result<wgpu::ComputePipeline> {
-    let trial = batch == 64;
-    let entries = if trial { 96 } else { batch };
+    let trial = batch == 64 && matcher::reports_candidates(patterns);
+    let entries = if trial { 77 } else { batch };
     let constants =
         format!("const BATCH: u32 = {batch}u;\nconst TABLE_ENTRIES: u32 = {entries}u;\n");
     let walk = if trial {
@@ -813,22 +816,20 @@ fn search_table(batch: u32, enabled: bool) -> Vec<u32> {
         return words;
     }
 
-    // Pack the midpoint and squared half difference in the same layout as a point.
+    // One vec4 per table entry. The first two words are the table's
+    // contributions to x and beta*x. Five vec4s fit in one FePoint.
     use num_bigint::BigUint;
     let p = (BigUint::from(1u8) << 256usize) - (1u64 << 32) - 977u32;
-    let half = (&p + 1u32) >> 1usize;
-    for pair in points.chunks_exact(2) {
-        let x = |q: &PointWords| BigUint::new(q[..8].to_vec());
-        let (a, b) = (x(&pair[0]), x(&pair[1]));
-        let mid = (&a + &b) * &half % &p;
-        let delta = (&a + &p - b) * &half % &p;
-        let h = &delta * &delta % &p;
-        let mut point = [0; 16];
-        for (part, value) in point.chunks_exact_mut(8).zip([mid, h]) {
-            let digits = value.to_u32_digits();
-            part[..digits.len()].copy_from_slice(&digits);
-        }
-        words.extend(fe_point_words(&point));
+    let beta = BigUint::parse_bytes(
+        b"7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee",
+        16,
+    )
+    .unwrap();
+    let fraction = |x: &BigUint| u32::try_from((x << 32usize) / &p).unwrap();
+    for point in &points {
+        let x = BigUint::new(point[..8].to_vec());
+        words.extend([fraction(&x), fraction(&(&beta * &x % &p)), 0, 0]);
     }
+    words.resize(words.len().next_multiple_of(20), 0);
     words
 }
