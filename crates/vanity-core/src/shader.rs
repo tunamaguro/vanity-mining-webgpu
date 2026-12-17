@@ -19,7 +19,7 @@ pub const FIELD: &str = concat!(
 pub const POINT: &str = include_str!("shaders/point.wgsl");
 
 /// The key search kernel (`search`). Goes after [`U256`], [`FIELD`], [`POINT`] and the
-/// matcher, with one of [`CHECK`], [`CHECK_QUEUED`] and [`CHECK_CANDIDATES`] after it.
+/// matcher. search.rs also supplies the slope filter and the selected check.
 pub const SEARCH: &str = include_str!("shaders/search.wgsl");
 
 /// The search kernel's `check` that matches keys on the GPU, with the matcher from

@@ -248,12 +248,14 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        // Experimental path. The Intel backends regressed with the extra square.
+        let square_filter = batch == 64
+            && matcher::reports_candidates(&patterns)
+            && gpu.adapter.get_info().vendor == 0x10de;
+        let words = table_words(batch, square_filter);
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
-            contents: &to_bytes(&search_table(
-                batch,
-                batch == 64 && matcher::reports_candidates(&patterns),
-            )),
+            contents: &to_bytes(&words),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         // The count, then HIT_CAPACITY hits.
@@ -307,7 +309,8 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
+        let pipeline =
+            create_pipeline(device, &bind_group_layout, &patterns, batch, square_filter).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -530,15 +533,21 @@ async fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     patterns: &Patterns,
     batch: u32,
+    square_filter: bool,
 ) -> Result<wgpu::ComputePipeline> {
-    let trial = batch == 64 && matcher::reports_candidates(patterns);
-    let entries = if trial { 77 } else { batch };
+    // Each uniform entry is five vec4s. A correction uses one vec4.
+    let entries = if square_filter {
+        batch + batch.div_ceil(5)
+    } else {
+        batch
+    };
     let constants =
         format!("const BATCH: u32 = {batch}u;\nconst TABLE_ENTRIES: u32 = {entries}u;\n");
-    let walk = if trial {
-        include_str!("shaders/trial.wgsl")
+    let slope_check = if square_filter {
+        include_str!("shaders/check_slope.wgsl")
     } else {
-        include_str!("shaders/walk.wgsl")
+        "fn centre_tops(x: Fe) -> vec2<u32> { return vec2(0u); }
+         fn may_match_slope(a: Fe, centre: vec2<u32>, k: u32) -> bool { return true; }"
     };
     let (matcher, check) = if matcher::reports_candidates(patterns) {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
@@ -554,7 +563,7 @@ async fn create_pipeline(
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
-        walk,
+        slope_check,
         check,
     ]
     .join("\n");
@@ -685,7 +694,7 @@ fn centre(base: Scalar, batch: u32) -> Scalar {
 
 /// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for
 /// j = 1..batch − 1.
-fn table_points(batch: u32) -> Vec<PointWords> {
+fn table_words(batch: u32, square_filter: bool) -> Vec<u32> {
     let mut projective = Vec::with_capacity(batch as usize);
     projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
         2 * batch - 1,
@@ -695,12 +704,28 @@ fn table_points(batch: u32) -> Vec<PointWords> {
         projective.push(point);
         point += ProjectivePoint::GENERATOR;
     }
+    let n = projective.len();
+    if square_filter {
+        // Same normalization pass for the endomorphism images. Their x
+        // coordinates supply the top words of beta*x without an extra dependency.
+        for i in 0..n {
+            projective.push(projective[i].endomorphism());
+        }
+    }
     let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
     ProjectivePoint::batch_normalize(&projective, &mut affine);
-    affine
+    let coords = |point: &AffinePoint| point_words(point).expect("j·G is not infinity for j < n");
+    let mut words: Vec<_> = affine[..n]
         .iter()
-        .map(|point| point_words(point).expect("j·G is not infinity for j < n"))
-        .collect()
+        .flat_map(|point| fe_point_words(&coords(point)))
+        .collect();
+    if square_filter {
+        for i in 0..n {
+            words.extend([coords(&affine[i])[7], coords(&affine[n + i])[7], 0, 0]);
+        }
+        words.resize(words.len().next_multiple_of(20), 0);
+    }
+    words
 }
 
 /// x and y as 32 big-endian bytes each, or `None` for the point at infinity.
@@ -807,29 +832,4 @@ mod oneshot {
 
 fn to_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
-}
-
-fn search_table(batch: u32, enabled: bool) -> Vec<u32> {
-    let points = table_points(batch);
-    let mut words: Vec<_> = points.iter().flat_map(fe_point_words).collect();
-    if !enabled {
-        return words;
-    }
-
-    // One vec4 per table entry. The first two words are the table's
-    // contributions to x and beta*x. Five vec4s fit in one FePoint.
-    use num_bigint::BigUint;
-    let p = (BigUint::from(1u8) << 256usize) - (1u64 << 32) - 977u32;
-    let beta = BigUint::parse_bytes(
-        b"7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee",
-        16,
-    )
-    .unwrap();
-    let fraction = |x: &BigUint| u32::try_from((x << 32usize) / &p).unwrap();
-    for point in &points {
-        let x = BigUint::new(point[..8].to_vec());
-        words.extend([fraction(&x), fraction(&(&beta * &x % &p)), 0, 0]);
-    }
-    words.resize(words.len().next_multiple_of(20), 0);
-    words
 }
