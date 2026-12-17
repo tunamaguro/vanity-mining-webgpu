@@ -144,18 +144,6 @@ fn shl(a: &V, s: u32) -> V {
     }
 }
 
-/// h · FOLD_LOW as shifts, 15632 = 2^14 - 2^9 - 2^8 + 2^4: the multiplications of the fold
-/// would go to the same pipe as the products of the columns. (The terms can pass 2^32 before
-/// the subtractions; the sum's bound is checked as for the product.)
-fn mul_fold_low(h: &V) -> V {
-    const _: () = assert!(FOLD_LOW == (1 << 14) - (1 << 9) - (1 << 8) + (1 << 4));
-    let e = &h.e;
-    V {
-        e: format!("(({e} << 14u) - ({e} << 9u) - ({e} << 8u) + ({e} << 4u))"),
-        max: h.max * FOLD_LOW,
-    }
-}
-
 /// The body of a generated function.
 #[derive(Default)]
 struct Body {
@@ -580,7 +568,7 @@ fn reduce(b: &mut Body, c: &[V], high: High) -> Vec<V> {
             terms.push(c19.clone());
         }
         if k < N {
-            terms.push(mul_fold_low(&h[k]));
+            terms.push(mul(&h[k], &lit(FOLD_LOW)));
         }
         if k >= 2 {
             terms.push(shl(&h[k - 2], FOLD_SHIFT));
