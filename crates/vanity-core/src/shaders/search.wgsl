@@ -182,7 +182,7 @@ fn search(
             let is_next = k == 0u;
             for (var sign = 0u; sign < 2u; sign++) {
                 if is_next && sign == 1u {
-                    break;
+                    continue;
                 }
                 let minus = sign == 1u;
                 var x = p.x;
