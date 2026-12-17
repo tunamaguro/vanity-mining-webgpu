@@ -116,6 +116,14 @@ fn record_hit(lane: u32, step: u32, power: u32, group: u32) {
 // that `check` left for later (only check_queued.wgsl does), come from check.wgsl,
 // check_queued.wgsl or check_candidates.wgsl (search.rs picks one).
 
+// t if c, else f, word by word.
+fn fe_select(f: Fe, t: Fe, c: bool) -> Fe {
+    return Fe(select(f[0], t[0], c), select(f[1], t[1], c), select(f[2], t[2], c),
+        select(f[3], t[3], c), select(f[4], t[4], c), select(f[5], t[5], c),
+        select(f[6], t[6], c), select(f[7], t[7], c), select(f[8], t[8], c),
+        select(f[9], t[9], c));
+}
+
 // One thread per lane. The dispatch is rounded up to whole workgroups of 64, so there can be
 // more threads than lanes.
 @compute @workgroup_size(64)
@@ -189,30 +197,19 @@ fn search(
             for (var part = first; part < 4u; part++) {
                 let sign = part - 2u;
                 let minus = sign == 1u && !is_next;
-                var a = inv_k;
-                var b: Fe;
-                if part == 0u {
-                    a = inv;
-                    b = prev;
-                } else if part == 1u {
-                    a = inv;
-                    b = d;
-                } else if minus {
-                    b = fe_add_wide(q.y, p.y);
-                } else {
-                    b = fe_sub_wide(q.y, p.y);
-                }
+                // The operands picked word by word (selects rather than branches: copies of
+                // whole Fe between branches cost moves where the multiplications run too).
+                let dy = fe_select(fe_sub_wide(q.y, p.y), fe_add_wide(q.y, p.y), minus);
+                let a = fe_select(inv_k, inv, part < 2u);
+                let b = fe_select(fe_select(dy, d, part == 1u), prev, part == 0u);
                 var x = p.x;
                 var step = centre;
                 if !(is_next && sign == 0u) {
                     // For C - q the slope is negated, which squares to the same.
                     let r = fe_mul_wide(a, b);
-                    if part == 0u {
-                        inv_k = r;
-                        continue;
-                    }
-                    if part == 1u {
-                        inv = r;
+                    inv_k = fe_select(inv_k, r, part == 0u);
+                    inv = fe_select(inv, r, part == 1u);
+                    if part < 2u {
                         continue;
                     }
                     let lambda = r;
