@@ -165,6 +165,8 @@ fn search(
         // and the UHD 770 spent 12 to 16% of its memory accesses on it.)
         var inv = fe_inv(acc);
 
+        var next_lambda: Fe;
+        var next_x: Fe;
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
             var inv_k = inv;
@@ -201,7 +203,10 @@ fn search(
                         x = fe_spread2(x);
                     }
                     if is_next {
-                        p = FePoint(x, fe_sub(fe_mul_wide(lambda, fe_sub_wide(p.x, x)), p.y));
+                        // The next centre's y after the loop: its multiplication is not in the
+                        // code of the loop, which runs for every key.
+                        next_lambda = lambda;
+                        next_x = x;
                         continue;
                     }
                     step = select(centre + k, centre - k, minus);
@@ -212,6 +217,7 @@ fn search(
                 flush_checks(local_index, is_next);
             }
         }
+        p = FePoint(next_x, fe_sub(fe_mul_wide(next_lambda, fe_sub_wide(p.x, next_x)), p.y));
     }
     if has_lane {
         points[lane] = canonical_point(p);
