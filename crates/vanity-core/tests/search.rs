@@ -372,3 +372,49 @@ fn check_lanes(search: &Search, base: &BigUint) {
         &inputs,
     );
 }
+
+/// A missed prefix never reaches the CPU recheck. Plant hits on both sides of
+/// the centre and the dispatch boundary, including the partial workgroup.
+#[test]
+fn prefix_known_hits() {
+    let Some(gpu) = common::gpu() else {
+        return;
+    };
+    let base = &bases()[0];
+    for batch in [1, 5, 64, 96, 128] {
+        let keys = u64::from(2 * batch - 1);
+        let half = u64::from(batch - 1);
+        let targets = [
+            (0, 0, 0),
+            (63, keys - 1, 1),
+            (THREADS - 1, keys, 2),
+            (64, 2 * keys - 1, 0),
+            (1, half, 2),
+            (2, keys + half, 1),
+        ];
+        let groups = targets.map(|(lane, step, power)| {
+            let npub = npub_at(lane, step, power);
+            let start = nip19::NPUB_PREFIX.len();
+            format!("prefix:{}", &npub[start..start + 10])
+        });
+        let patterns = patterns(&groups.each_ref().map(String::as_str));
+        let mut search = new_search(gpu, &patterns, base, batch);
+        let mut found = Vec::new();
+        for _ in 0..2 {
+            let hits = advance(&mut search, 1);
+            assert_eq!(hits.dropped, 0);
+            check_lanes(&search, base);
+            found.extend(
+                hits.found
+                    .into_iter()
+                    .map(|f| (f.group, (f.lane, f.step, u32::from(f.power)))),
+            );
+        }
+        found.sort();
+        assert_eq!(
+            found,
+            targets.into_iter().enumerate().collect::<Vec<_>>(),
+            "batch {batch}"
+        );
+    }
+}
