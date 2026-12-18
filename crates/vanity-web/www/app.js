@@ -216,7 +216,7 @@ function readOptions() {
   }
   const preset = PRESETS[$("preset").value];
   const dispatchMs = preset?.dispatchMs ?? TARGET_DISPATCH_MS;
-  return { count, threads, batch, dispatchMs, format: $("format").value };
+  return { count, threads, batch, dispatchMs };
 }
 
 async function search() {
@@ -270,7 +270,7 @@ async function search() {
       // Only one key per base: keys from the same base are related, so the other matches of
       // this dispatch are thrown away and the search starts over from a new random base.
       if (key) {
-        showKey(key, snapshot, options.format);
+        showKey(key, snapshot);
         key.free();
         found += 1;
         if (found === options.count) break;
@@ -402,32 +402,26 @@ class Progress {
 // ---------------------------------------------------------------------------------------------
 // Results
 
-function showKey(key, snapshot, format) {
+function showKey(key, snapshot) {
   $("results-section").hidden = false;
   const npub = key.npub;
-  const rows =
-    format === "hex"
-      ? [
-          keyRow(i18nText("publicKey"), hex(key.publicKey), false),
-          keyRow(i18nText("secretKey"), hex(key.secretKey), true),
-        ]
-      : [
-          keyRow("npub", highlighted(npub, snapshot[key.group]), false, npub),
-          keyRow("nsec", key.nsec, true),
-        ];
   $("results").append(
-    h("li", { class: "key" }, h("div", { class: "pattern" }, key.pattern), ...rows),
+    h(
+      "li",
+      { class: "key" },
+      h("div", { class: "pattern" }, key.pattern),
+      keyRow("npub", highlighted(npub, snapshot[key.group]), { copyText: npub }),
+      keyRow("hex", hex(key.publicKey), { sub: true }),
+      keyRow("nsec", key.nsec, { secret: true }),
+      keyRow("hex", hex(key.secretKey), { secret: true, sub: true }),
+    ),
   );
 }
 
-/** An element whose text follows the language. */
-function i18nText(key, tag = "span") {
-  return h(tag, { "data-i18n": key }, t(key));
-}
-
 /** One labelled value with a copy button; secrets stay hidden until shown. `content` may be a
- * node (the highlighted npub), in which case `text` is what gets copied. */
-function keyRow(label, content, secret, text = content) {
+ * node (the highlighted npub), in which case `copyText` is what gets copied. `sub` sets the
+ * row in smaller type under the row before it. */
+function keyRow(label, content, { secret = false, sub = false, copyText = content } = {}) {
   const value = h("code", { class: "value" }, content);
   const buttons = [];
   if (secret) {
@@ -441,7 +435,7 @@ function keyRow(label, content, secret, text = content) {
   }
   const copy = button(t("copy"), async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(copyText);
       setI18n(copy, "copied");
     } catch {
       setI18n(copy, "copyFailed");
@@ -452,7 +446,7 @@ function keyRow(label, content, secret, text = content) {
   buttons.push(copy);
   return h(
     "div",
-    { class: "key-row" },
+    { class: sub ? "key-row sub" : "key-row" },
     h("span", { class: "label" }, label),
     value,
     h("span", { class: "key-buttons" }, ...buttons),

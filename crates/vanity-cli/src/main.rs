@@ -41,7 +41,6 @@ Patterns:
       --contains <TEXT>  Same as --pattern contains:TEXT
 
 Options:
-  -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
   -n, --count <N>        Stop after N keys (default 1)
       --threads <N>      GPU threads, each walking its own run of keys. Without this option
                          the search starts at 65536, and if it is expected to take more than
@@ -62,7 +61,6 @@ The GPU is picked with wgpu's variables, e.g. WGPU_ADAPTER_NAME=nvidia.
 Examples:
   nostr-vanity --prefix zap
   nostr-vanity --pattern prefix:zap,suffix:xyz --pattern contains:sats -n 3
-  nostr-vanity --suffix 7 --format hex
 ";
 
 /// What the command line asks for.
@@ -76,7 +74,6 @@ enum Command {
 struct Args {
     /// Groups in the order they were given: a whole `--pattern` group, or one shorthand.
     patterns: Vec<PatternArg>,
-    format: Format,
     count: u64,
     /// `None`: start at DEFAULT_THREADS, and let a long search try more (see vanity_core::tune).
     threads: Option<u32>,
@@ -87,14 +84,6 @@ struct Args {
 enum PatternArg {
     Group(String),
     Condition(Kind, String),
-}
-
-#[derive(Clone, Copy)]
-enum Format {
-    /// npub and nsec (NIP-19).
-    Npub,
-    /// Public key and secret key in hex.
-    Hex,
 }
 
 fn main() -> ExitCode {
@@ -134,7 +123,6 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
 
     let mut args = Args {
         patterns: Vec::new(),
-        format: Format::Npub,
         count: 1,
         threads: None,
         batch: None,
@@ -154,15 +142,6 @@ fn parse_args() -> std::result::Result<Command, lexopt::Error> {
                 };
                 let text = parser.value()?.string()?;
                 args.patterns.push(PatternArg::Condition(kind, text));
-            }
-            Short('f') | Long("format") => {
-                args.format = match parser.value()?.string()?.as_str() {
-                    "npub" => Format::Npub,
-                    "hex" => Format::Hex,
-                    other => {
-                        return Err(format!("unknown format {other:?}: use npub or hex").into());
-                    }
-                };
             }
             Short('n') | Long("count") => {
                 args.count = parser.value()?.parse()?;
@@ -249,7 +228,7 @@ async fn run(args: &Args) -> Result<()> {
         // the other matches of this batch are thrown away and the search starts over.
         if let Some(key) = batch.found.first() {
             progress.clear();
-            print_key(key, &search.patterns().groups()[key.group], args.format);
+            print_key(key, &search.patterns().groups()[key.group]);
             found += 1;
             if found == args.count {
                 progress.finish(found);
@@ -326,22 +305,16 @@ fn next_steps(steps: u32, took: Duration) -> u32 {
     next.clamp(1, MAX_STEPS)
 }
 
-fn print_key(key: &Found, group: &Group, format: Format) {
+fn print_key(key: &Found, group: &Group) {
     let mut out = std::io::stdout().lock();
-    let result = match format {
-        Format::Npub => writeln!(
-            out,
-            "pattern {group}\nnpub    {}\nnsec    {}\n",
-            key.npub(),
-            key.nsec()
-        ),
-        Format::Hex => writeln!(
-            out,
-            "pattern {group}\npubkey  {}\nseckey  {}\n",
-            hex(&key.public_key),
-            hex(&key.secret_key)
-        ),
-    };
+    let result = writeln!(
+        out,
+        "pattern {group}\nnpub    {}\npubkey  {}\nnsec    {}\nseckey  {}\n",
+        key.npub(),
+        hex(&key.public_key),
+        key.nsec(),
+        hex(&key.secret_key)
+    );
     // A closed pipe (e.g. `| head`) is not worth a panic.
     let _ = result.and_then(|()| out.flush());
 }
