@@ -167,55 +167,33 @@ fn search(
 
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
-            let q = table_point(k);
-            // Every multiplication of this body at one call of fe_mul_wide, in four passes (part):
-            // inv * prod[k - 1] (1 / d[k]), inv * d[k] (the next inv), then one pass for each
-            // of C + kG and C - kG with its slope. Every call is a copy of the multiplication,
-            // and this body is what runs for every key. table[0] = KEYS G comes last, with no
-            // multiplications for inv: its first slope pass checks the centre C itself, and the
-            // second moves p on to the next centre. Nothing of the round is needed after that,
-            // so p can change in place.
-            let is_next = k == 0u;
-            var prev = inv;
-            if !is_next {
-                let w = prod[k - 1u];
-                prev = Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y, w[3].x, w[3].y,
-                    w[4].x, w[4].y);
-            }
-            let d = fe_sub_wide(table_x(k), p.x);
             var inv_k = inv;
-            // (From a value the compiler cannot know, so that it keeps the loop.)
-            let first = select(0u, 2u, is_next) + min(batch, 1u) - 1u;
-            for (var part = first; part < 4u; part++) {
-                let sign = part - 2u;
+            if k > 0u {
+                let w = prod[k - 1u];
+                inv_k = fe_mul(inv, Fe(w[0].x, w[0].y, w[1].x, w[1].y, w[2].x, w[2].y,
+                    w[3].x, w[3].y, w[4].x, w[4].y));
+                inv = fe_mul_wide(inv, fe_sub_wide(table_x(k), p.x));
+            }
+            let q = table_point(k);
+            // Two passes for every table entry, with one check between them (the shader stays
+            // small that way). For table[k] = kG they check C + kG, then C - kG, whose slope
+            // uses -q.y. table[0] = KEYS G comes last: the first pass checks the centre C
+            // itself, and the second moves p on to the next centre. Nothing of the round is
+            // needed after that, so p can change in place.
+            let is_next = k == 0u;
+            for (var sign = 0u; sign < 2u; sign++) {
                 let minus = sign == 1u && !is_next;
-                var a = inv_k;
-                var b: Fe;
-                if part == 0u {
-                    a = inv;
-                    b = prev;
-                } else if part == 1u {
-                    a = inv;
-                    b = d;
-                } else if minus {
-                    b = fe_add_wide(q.y, p.y);
-                } else {
-                    b = fe_sub_wide(q.y, p.y);
-                }
                 var x = p.x;
                 var step = centre;
                 if !(is_next && sign == 0u) {
-                    // For C - q the slope is negated, which squares to the same.
-                    let r = fe_mul_wide(a, b);
-                    if part == 0u {
-                        inv_k = r;
-                        continue;
+                    var dy: Fe;
+                    if minus {
+                        dy = fe_add_wide(q.y, p.y);
+                    } else {
+                        dy = fe_sub_wide(q.y, p.y);
                     }
-                    if part == 1u {
-                        inv = r;
-                        continue;
-                    }
-                    let lambda = r;
+                    // For C - q this is minus the slope, which squares to the same.
+                    let lambda = fe_mul_wide(inv_k, dy);
                     // The top word and low bit estimates accept the wider limbs of this difference.
                     // The next centre and the full GPU checks need the usual bounds.
                     x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);
