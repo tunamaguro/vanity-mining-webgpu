@@ -1,5 +1,5 @@
 // The key search kernel. Needs u256.wgsl, field.wgsl, point.wgsl and the matcher that
-// matcher.rs generates for the patterns in front of it, and a line `const BATCH: u32 = ...;`
+// matcher.rs generates for the patterns in front of it, plus BATCH and TABLE_ENTRIES
 // (search.rs puts all of that together).
 //
 // Keys are walked in lanes. The CPU picks a random base key k, and thread i owns the lane
@@ -87,8 +87,9 @@ var<private> has_lane: bool;
 // workgroup reads the same entry at the same time, which is what uniform buffers are made for.
 // Their arrays need elements aligned to 16 bytes, so each FePoint is 5 vec4 here (the same
 // bytes as an FePoint). 64 KiB is the most every device can bind as one, which is why
-// search.rs keeps the batch at 512 or below.
-@group(0) @binding(4) var<uniform> table: array<array<vec4<u32>, 5>, BATCH>;
+// search.rs keeps the batch at 512 or below. For candidate checks, each extra
+// entry holds the high-word corrections of five table points.
+@group(0) @binding(4) var<uniform> table: array<array<vec4<u32>, 5>, TABLE_ENTRIES>;
 
 fn table_x(j: u32) -> Fe {
     let a = table[j][0];
@@ -142,6 +143,7 @@ fn search(
     // 15% (suffixes) slower than this.
     var prod: array<array<vec2<u32>, 5>, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
+        let tops = centre_tops(p.x);
         let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table_x(j) - p.x.
@@ -194,6 +196,11 @@ fn search(
                     }
                     // For C - q this is minus the slope, which squares to the same.
                     let lambda = fe_mul_wide(inv_k, dy);
+                    // Only candidate checks can skip the reduction. The next centre
+                    // always needs exact coordinates.
+                    if !is_next && !may_match_slope(lambda, tops, k) {
+                        continue;
+                    }
                     // The top word and low bit estimates accept the wider limbs of this difference.
                     // The next centre and the full GPU checks need the usual bounds.
                     x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);

@@ -277,16 +277,9 @@ fn packed_half_sum(b: &mut Body, word: &str, x: &[V]) -> Vec<V> {
 /// z1 = a0 · b1 + a1 · b0 = (a0 + a1) · (b0 + b1) - z0 - z2,
 /// ```
 ///
-/// so 300 partial products instead of 400. With m = (a0 + a1) · (b0 + b1), the middle
-/// columns at k + H and k + 2H share one subtraction for each k in 0..H-1:
-///
-/// ```text
-/// d       = z0[k + H] - z2[k]
-/// c[k+H]  = m[k] - z0[k] + d
-/// c[k+2H] = m[k + H] - z2[k + H] - d
-/// ```
-///
-/// Intermediate sums and differences are taken modulo 2^32 (u32 arithmetic wraps).
+/// so 300 partial products instead of 400. The columns of (a0 + a1) · (b0 + b1) can pass 2^32;
+/// they are only used for z1, whose columns cannot, so they are taken mod 2^32 (u32 arithmetic
+/// wraps) and z1 still comes out exact.
 ///
 /// The sums a0 + a1 and b0 + b1 are added on the packed words (see [`packed_half_sum`]).
 fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V])) -> Vec<V> {
@@ -302,40 +295,55 @@ fn karatsuba_columns(b: &mut Body, (xa, x): (&str, &[V]), (yb, y): (&str, &[V]))
         add(&terms)
     };
     b.comment(
-        "Pair columns k and k + 10. The difference d = z0[k + 10] - z2[k] enters the two\n\
-         middle columns with opposite signs. The final columns are exact even if m or d wrapped.",
+        "Column k of z0 = a0 * b0, z2 = a1 * b1 and m = (a0 + a1) * (b0 + b1), then\n\
+         z1 = m - z0 - z2 (exact, although m may have wrapped). Each of the 39 columns of\n\
+         the product follows as soon as its parts are there, so few values are alive at once.",
     );
-    let parts = |b: &mut Body, k: usize| {
-        let lo = b.bind(format!("z0c{k}"), column(&x[..H], &y[..H], k));
-        let hi = b.bind(format!("z2c{k}"), column(&x[H..], &y[H..], k));
-        let m = b.bind_wrapping(format!("m{k}"), column(&sx, &sy, k));
-        (lo, hi, m)
-    };
-    let mut c: Vec<Option<V>> = vec![None; 2 * N - 1];
-    let mut emit = |b: &mut Body, k: usize, e: String| {
-        // The final column equals the schoolbook sum modulo 2^32. Its bound
-        // proves that this residue is the full sum.
-        let max = (0..N)
+    let schoolbook = |k: usize| -> u64 {
+        (0..N)
             .filter(|&i| k >= i && k - i < N)
             .map(|i| x[i].max * y[k - i].max)
-            .sum();
-        c[k] = Some(b.bind(format!("c{k}"), V { e, max }));
+            .sum()
     };
-    for k in 0..H {
-        let (l0, h0, m0) = parts(b, k);
-        emit(b, k, l0.e.clone());
-        if k == H - 1 {
-            // No column k + H in a product of two halves.
-            emit(b, k + H, format!("{} - {} - {}", m0.e, l0.e, h0.e));
-            emit(b, k + 2 * H, h0.e);
-            continue;
+    let mut c: Vec<Option<V>> = vec![None; 2 * N - 1];
+    let mut emit = |b: &mut Body, k: usize, parts: &[V]| {
+        let sum = add(parts);
+        assert!(sum.max >= schoolbook(k));
+        c[k] = Some(b.bind(
+            format!("c{k}"),
+            V {
+                e: sum.e,
+                max: schoolbook(k),
+            },
+        ));
+    };
+    let (mut z0, mut z1, mut z2) = (Vec::new(), Vec::<V>::new(), Vec::new());
+    for k in 0..2 * H - 1 {
+        z0.push(b.bind(format!("z0c{k}"), column(&x[..H], &y[..H], k)));
+        z2.push(b.bind(format!("z2c{k}"), column(&x[H..], &y[H..], k)));
+        let m = b.bind_wrapping(format!("m{k}"), column(&sx, &sy, k));
+        let max = (0..H)
+            .filter(|&i| k >= i && k - i < H)
+            .map(|i| x[i].max * y[H + k - i].max + x[H + i].max * y[k - i].max)
+            .sum();
+        let e = format!("{} - {} - {}", m.e, z0[k].e, z2[k].e);
+        z1.push(b.bind(format!("z1c{k}"), V { e, max }));
+        // Column k of the product, and the columns that z1[k] completes.
+        if k < H {
+            emit(b, k, &[z0[k].clone()]);
+        } else {
+            emit(b, k, &[z0[k].clone(), z1[k - H].clone()]);
         }
-        let (l1, h1, m1) = parts(b, k + H);
-        let e = format!("{} - {}", l1.e, h0.e);
-        let d = b.bind_wrapping(format!("d{k}"), V { e, max: 0 });
-        emit(b, k + H, format!("{} - {} + {}", m0.e, l0.e, d.e));
-        emit(b, k + 2 * H, format!("{} - {} - {}", m1.e, h1.e, d.e));
-        emit(b, k + 3 * H, h1.e);
+        if k + H < 2 * H {
+            if k + H == 2 * H - 1 {
+                emit(b, k + H, &[z1[k].clone()]);
+            }
+        } else {
+            emit(b, k + H, &[z1[k].clone(), z2[k - H].clone()]);
+        }
+    }
+    for (k, z) in z2.iter().enumerate().skip(H - 1) {
+        emit(b, k + 2 * H, std::slice::from_ref(z));
     }
     c.into_iter()
         .map(|c| c.expect("every column of the product"))
@@ -1423,6 +1431,7 @@ pub fn generate() -> String {
     let mut parts = vec![
         fe_mul(&bounds).wgsl,
         fe_sqr(&bounds).wgsl,
+        square_top_words(&bounds),
         fe_sub(&bounds).wgsl,
         fe_add_wide(&bounds),
         fe_sub_wide(&bounds),
@@ -1605,5 +1614,72 @@ fn fe_beta_to_u256(bounds: &[u64; N]) -> String {
          // with one carry pass instead of a reduction to limbs and two passes.\n\
          fn fe_beta_to_u256(a: Fe) -> U256 {{\n{}}}\n",
         b.out
+    )
+}
+
+/// Bounds for one power of beta. Express each column's weight in units of
+/// 2^-32, rounding to nearest. Sum the signed errors separately with an exact
+/// denominator p. The weighted sum itself wraps modulo 2^32 in the shader.
+fn square_weights(alpha: &BigUint, digits: &[V]) -> (String, u64, u64) {
+    let p = p();
+    let mut negative = BigUint::ZERO;
+    let mut positive = BigUint::ZERO;
+    let mut terms = Vec::new();
+    for (i, d) in digits.iter().enumerate() {
+        let exact = ((alpha << (i * BITS as usize)) % &p) << 32usize;
+        let rounded = (&exact + (&p >> 1usize)) / &p;
+        let scaled = &rounded * &p;
+        if exact < scaled {
+            negative += (scaled - exact) * d.max;
+        } else {
+            positive += (exact - scaled) * d.max;
+        }
+        let weight = u64::try_from(rounded).unwrap() as u32;
+        if weight != 0 {
+            terms.push(format!("{} * {weight}u", d.e));
+        }
+    }
+    let ceil = |x: BigUint| u64::try_from((x + &p - 1u8) / &p).unwrap();
+    (terms.join(" + "), ceil(negative), ceil(positive))
+}
+
+/// Conservative high-word intervals before reducing the square. A single
+/// carry to the adjacent column keeps the rounding error small. For a
+/// canonical coordinate y, 2^32*y/p is in [top(y), top(y)+2). Thus the
+/// centre and table subtractions cost at most their interval widths + 4
+/// below the estimate. Allow another 2 below when converting back to top.
+/// The third estimate uses beta^2 = -1 - beta and swaps error directions.
+fn square_top_words(bounds: &[u64; N]) -> String {
+    let mut b = Body::default();
+    let x = param(&mut b, "a", bounds);
+    let columns = sqr_columns(&mut b, ("a", &x));
+    let mut carry = lit(0);
+    let mut digits = Vec::new();
+    for (i, c) in columns.iter().enumerate() {
+        digits.push(b.bind(format!("t{i}"), add(&[mask(c), carry])));
+        carry = shr(c, BITS);
+    }
+    digits.push(b.bind("t39", carry));
+    let (v, neg0, pos0) = square_weights(&BigUint::from(1u8), &digits);
+    let (w, neg1, pos1) = square_weights(&beta(), &digits);
+    let neg0 = neg0 + 1 + 4;
+    let neg1 = neg1 + beta_top(&sub2_bounds(bounds)).fine_widths[0] + 4;
+    let widths = [
+        neg0 + pos0 + 2,
+        neg1 + pos1 + 2,
+        neg0 + neg1 + pos0 + pos1 + 2,
+    ];
+    assert!(widths.iter().all(|&w| w <= u32::MAX as u64));
+    format!(
+        "// High words of the three candidates from a slope, before reducing a^2.\n\
+         const SQUARE_WIDTHS = vec3<u32>({}u, {}u, {}u);\n\
+         fn fe_square_tops(a: Fe, correction: vec2<u32>) -> vec3<u32> {{\n{}    let v = {v} - correction.x;\n    let w = {w} - correction.y;\n    return vec3(v - {}u, w - {}u, 0u - v - w - {}u);\n}}\n",
+        widths[0],
+        widths[1],
+        widths[2],
+        b.out,
+        neg0 + 2,
+        neg1 + 2,
+        pos0 + pos1 + 2
     )
 }

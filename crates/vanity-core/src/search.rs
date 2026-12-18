@@ -69,9 +69,9 @@ pub const DEFAULT_BATCH: u32 = 64;
 
 /// The largest batch [`Search::with_batch`] accepts. The table of j·G (`shaders/search.wgsl`)
 /// lives in a uniform buffer of batch points of 80 bytes, and every device can bind 64 KiB as
-/// one (WebGPU's minimum for `maxUniformBufferBindingSize`), which allows up to 819.
+/// one (WebGPU's minimum for `maxUniformBufferBindingSize`), including the prefix corrections.
 pub const MAX_BATCH: u32 = 512;
-const _: () = assert!(MAX_BATCH * 80 <= 65536);
+const _: () = assert!((MAX_BATCH + MAX_BATCH.div_ceil(5)) * 80 <= 65536);
 
 /// The most hits one [`Search::advance`] can report: matches, or for prefixes, points that
 /// may match, each for up to three keys (see the [module docs](self)). More than that are
@@ -248,15 +248,11 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let square_filter = matcher::reports_candidates(&patterns);
+        let words = table_words(batch, square_filter);
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
-            contents: &to_bytes(
-                table_points(batch)
-                    .iter()
-                    .flat_map(fe_point_words)
-                    .collect::<Vec<u32>>()
-                    .as_slice(),
-            ),
+            contents: &to_bytes(&words),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         // The count, then HIT_CAPACITY hits.
@@ -310,7 +306,8 @@ impl Search {
             layout: &bind_group_layout,
             entries: &entries,
         });
-        let pipeline = create_pipeline(device, &bind_group_layout, &patterns, batch).await?;
+        let pipeline =
+            create_pipeline(device, &bind_group_layout, &patterns, batch, square_filter).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -533,9 +530,23 @@ async fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     patterns: &Patterns,
     batch: u32,
+    square_filter: bool,
 ) -> Result<wgpu::ComputePipeline> {
-    let constants = format!("const BATCH: u32 = {batch}u;\n");
-    let (matcher, check) = if matcher::reports_candidates(patterns) {
+    // Each uniform entry is five vec4s. A correction uses one vec4.
+    let entries = if square_filter {
+        batch + batch.div_ceil(5)
+    } else {
+        batch
+    };
+    let constants =
+        format!("const BATCH: u32 = {batch}u;\nconst TABLE_ENTRIES: u32 = {entries}u;\n");
+    let slope_check = if square_filter {
+        ""
+    } else {
+        "fn centre_tops(x: Fe) -> vec2<u32> { return vec2(0u); }
+         fn may_match_slope(a: Fe, centre: vec2<u32>, k: u32) -> bool { return true; }"
+    };
+    let (matcher, check) = if square_filter {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
         (matcher::wgsl(patterns), shader::CHECK_QUEUED)
@@ -549,6 +560,7 @@ async fn create_pipeline(
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
+        slope_check,
         check,
     ]
     .join("\n");
@@ -679,7 +691,7 @@ fn centre(base: Scalar, batch: u32) -> Scalar {
 
 /// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for
 /// j = 1..batch − 1.
-fn table_points(batch: u32) -> Vec<PointWords> {
+fn table_words(batch: u32, square_filter: bool) -> Vec<u32> {
     let mut projective = Vec::with_capacity(batch as usize);
     projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
         2 * batch - 1,
@@ -689,12 +701,28 @@ fn table_points(batch: u32) -> Vec<PointWords> {
         projective.push(point);
         point += ProjectivePoint::GENERATOR;
     }
+    let n = projective.len();
+    if square_filter {
+        // Same normalization pass for the endomorphism images. Their x
+        // coordinates supply the top words of beta*x without an extra dependency.
+        for i in 0..n {
+            projective.push(projective[i].endomorphism());
+        }
+    }
     let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
     ProjectivePoint::batch_normalize(&projective, &mut affine);
-    affine
+    let coords = |point: &AffinePoint| point_words(point).expect("j·G is not infinity for j < n");
+    let mut words: Vec<_> = affine[..n]
         .iter()
-        .map(|point| point_words(point).expect("j·G is not infinity for j < n"))
-        .collect()
+        .flat_map(|point| fe_point_words(&coords(point)))
+        .collect();
+    if square_filter {
+        for i in 0..n {
+            words.extend([coords(&affine[i])[7], coords(&affine[n + i])[7], 0, 0]);
+        }
+        words.resize(words.len().next_multiple_of(20), 0);
+    }
+    words
 }
 
 /// x and y as 32 big-endian bytes each, or `None` for the point at infinity.
