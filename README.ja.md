@@ -52,7 +52,6 @@ Patterns:
       --contains <TEXT>  Same as --pattern contains:TEXT
 
 Options:
-  -f, --format <FORMAT>  npub: npub and nsec (default); hex: public and secret key in hex
   -n, --count <N>        Stop after N keys (default 1)
       --threads <N>      GPU threads, each walking its own run of keys (default 65536)
       --batch <N>        Batch size of the GPU search, 1 to 512. A larger batch takes fewer
@@ -71,7 +70,6 @@ The GPU is picked with wgpu's variables, e.g. WGPU_ADAPTER_NAME=nvidia.
 Examples:
   nostr-vanity --prefix zap
   nostr-vanity --pattern prefix:zap,suffix:xyz --pattern contains:sats -n 3
-  nostr-vanity --suffix 7 --format hex
 ```
 
 見つかった鍵は stdout に、進捗は stderr に出ます。
