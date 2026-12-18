@@ -88,7 +88,7 @@ var<private> has_lane: bool;
 // Their arrays need elements aligned to 16 bytes, so each FePoint is 5 vec4 here (the same
 // bytes as an FePoint). 64 KiB is the most every device can bind as one, which is why
 // search.rs keeps the batch at 512 or below. For candidate checks, each extra
-// entry holds the high-word corrections of five table points.
+// entry holds the corrections for twenty table points.
 @group(0) @binding(4) var<uniform> table: array<array<vec4<u32>, 5>, TABLE_ENTRIES>;
 
 fn table_x(j: u32) -> Fe {
@@ -143,7 +143,6 @@ fn search(
     // 15% (suffixes) slower than this.
     var prod: array<array<vec2<u32>, 5>, BATCH>;
     for (var round = 0u; round < params.rounds; round++) {
-        let tops = centre_tops(p.x);
         let centre = round * KEYS + HALF;
 
         // prod[j] = d[0] * ... * d[j], with d[j] = table_x(j) - p.x.
@@ -166,6 +165,7 @@ fn search(
         // meanwhile only helped the RTX 4080 at a batch of 32; at 64 it made no difference there,
         // and the UHD 770 spent 12 to 16% of its memory accesses on it.)
         var inv = fe_inv(acc);
+        let bias = centre_bias(p.x);
 
         for (var j = batch; j > 0u; j--) {
             let k = j - 1u;
@@ -196,14 +196,12 @@ fn search(
                     }
                     // For C - q this is minus the slope, which squares to the same.
                     let lambda = fe_mul_wide(inv_k, dy);
-                    // Only candidate checks can skip the reduction. The next centre
-                    // always needs exact coordinates.
-                    if !is_next && !may_match_slope(lambda, tops, k) {
+                    let sq = fe_sqr(lambda);
+                    if !is_next && !may_match_square(sq, q.x, bias, k) {
                         continue;
                     }
-                    // The top word and low bit estimates accept the wider limbs of this difference.
                     // The next centre and the full GPU checks need the usual bounds.
-                    x = fe_sub2_raw(fe_sqr(lambda), p.x, q.x);
+                    x = fe_sub2_raw(sq, p.x, q.x);
                     if is_next || !CHECK_UNCARRIED_X {
                         x = fe_spread2(x);
                     }

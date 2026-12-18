@@ -840,39 +840,3 @@ fn field_edges() -> Vec<U256> {
     edges.extend([[0xaaaa_aaaa; 8], [0x5555_5555; 8], [0xffff_0000; 8]]);
     edges
 }
-
-/// Try loose limbs for the slope and centre, including wrap at zero.
-/// The shader also subtracts the top words of the generator as a table point.
-#[test]
-fn square_tops_cover_all_three_powers() {
-    let Some(kernel) = limb_kernel("test_square_tops") else {
-        return;
-    };
-    let p = big(&P);
-    let beta = fieldgen::beta();
-    let gx = BigUint::parse_bytes(
-        b"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-        16,
-    )
-    .unwrap();
-    let compare = |cases: &[(Limbs, Limbs)]| -> TestCaseResult {
-        let (slopes, centres): (Vec<_>, Vec<_>) = cases.iter().copied().unzip();
-        let got = run_limbs(&kernel, &slopes, &centres);
-        for ((slope, centre), result) in cases.iter().zip(got.as_chunks::<8>().0) {
-            let mut x = (value(slope).pow(2) + 2u32 * &p - value(centre) % &p - &gx) % &p;
-            for j in 0..3 {
-                let top = limbs::<8>(&x)[7];
-                prop_assert!(
-                    top.wrapping_sub(result[j]) <= result[j + 3],
-                    "missed power {j} of {x}"
-                );
-                x = x * &beta % &p;
-            }
-        }
-        Ok(())
-    };
-    let bounds = fieldgen::limb_bounds();
-    let edges = limb_edges(&bounds);
-    on_edges(&all_pairs(&edges, &edges), compare);
-    on_random((random_limbs(&bounds), random_limbs(&bounds)), compare);
-}

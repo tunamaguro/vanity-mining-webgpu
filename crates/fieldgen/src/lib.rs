@@ -1431,7 +1431,6 @@ pub fn generate() -> String {
     let mut parts = vec![
         fe_mul(&bounds).wgsl,
         fe_sqr(&bounds).wgsl,
-        square_top_words(&bounds),
         fe_sub(&bounds).wgsl,
         fe_add_wide(&bounds),
         fe_sub_wide(&bounds),
@@ -1614,72 +1613,5 @@ fn fe_beta_to_u256(bounds: &[u64; N]) -> String {
          // with one carry pass instead of a reduction to limbs and two passes.\n\
          fn fe_beta_to_u256(a: Fe) -> U256 {{\n{}}}\n",
         b.out
-    )
-}
-
-/// Bounds for one power of beta. Express each column's weight in units of
-/// 2^-32, rounding to nearest. Sum the signed errors separately with an exact
-/// denominator p. The weighted sum itself wraps modulo 2^32 in the shader.
-fn square_weights(alpha: &BigUint, digits: &[V]) -> (String, u64, u64) {
-    let p = p();
-    let mut negative = BigUint::ZERO;
-    let mut positive = BigUint::ZERO;
-    let mut terms = Vec::new();
-    for (i, d) in digits.iter().enumerate() {
-        let exact = ((alpha << (i * BITS as usize)) % &p) << 32usize;
-        let rounded = (&exact + (&p >> 1usize)) / &p;
-        let scaled = &rounded * &p;
-        if exact < scaled {
-            negative += (scaled - exact) * d.max;
-        } else {
-            positive += (exact - scaled) * d.max;
-        }
-        let weight = u64::try_from(rounded).unwrap() as u32;
-        if weight != 0 {
-            terms.push(format!("{} * {weight}u", d.e));
-        }
-    }
-    let ceil = |x: BigUint| u64::try_from((x + &p - 1u8) / &p).unwrap();
-    (terms.join(" + "), ceil(negative), ceil(positive))
-}
-
-/// Conservative high-word intervals before reducing the square. A single
-/// carry to the adjacent column keeps the rounding error small. For a
-/// canonical coordinate y, 2^32*y/p is in [top(y), top(y)+2). Thus the
-/// centre and table subtractions cost at most their interval widths + 4
-/// below the estimate. Allow another 2 below when converting back to top.
-/// The third estimate uses beta^2 = -1 - beta and swaps error directions.
-fn square_top_words(bounds: &[u64; N]) -> String {
-    let mut b = Body::default();
-    let x = param(&mut b, "a", bounds);
-    let columns = sqr_columns(&mut b, ("a", &x));
-    let mut carry = lit(0);
-    let mut digits = Vec::new();
-    for (i, c) in columns.iter().enumerate() {
-        digits.push(b.bind(format!("t{i}"), add(&[mask(c), carry])));
-        carry = shr(c, BITS);
-    }
-    digits.push(b.bind("t39", carry));
-    let (v, neg0, pos0) = square_weights(&BigUint::from(1u8), &digits);
-    let (w, neg1, pos1) = square_weights(&beta(), &digits);
-    let neg0 = neg0 + 1 + 4;
-    let neg1 = neg1 + beta_top(&sub2_bounds(bounds)).fine_widths[0] + 4;
-    let widths = [
-        neg0 + pos0 + 2,
-        neg1 + pos1 + 2,
-        neg0 + neg1 + pos0 + pos1 + 2,
-    ];
-    assert!(widths.iter().all(|&w| w <= u32::MAX as u64));
-    format!(
-        "// High words of the three candidates from a slope, before reducing a^2.\n\
-         const SQUARE_WIDTHS = vec3<u32>({}u, {}u, {}u);\n\
-         fn fe_square_tops(a: Fe, correction: vec2<u32>) -> vec3<u32> {{\n{}    let v = {v} - correction.x;\n    let w = {w} - correction.y;\n    return vec3(v - {}u, w - {}u, 0u - v - w - {}u);\n}}\n",
-        widths[0],
-        widths[1],
-        widths[2],
-        b.out,
-        neg0 + 2,
-        neg1 + 2,
-        pos0 + pos1 + 2
     )
 }

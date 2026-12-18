@@ -71,7 +71,7 @@ pub const DEFAULT_BATCH: u32 = 64;
 /// lives in a uniform buffer of batch points of 80 bytes, and every device can bind 64 KiB as
 /// one (WebGPU's minimum for `maxUniformBufferBindingSize`), including the prefix corrections.
 pub const MAX_BATCH: u32 = 512;
-const _: () = assert!((MAX_BATCH + MAX_BATCH.div_ceil(5)) * 80 <= 65536);
+const _: () = assert!((MAX_BATCH + MAX_BATCH.div_ceil(20)) * 80 <= 65536);
 
 /// The most hits one [`Search::advance`] can report: matches, or for prefixes, points that
 /// may match, each for up to three keys (see the [module docs](self)). More than that are
@@ -248,8 +248,18 @@ impl Search {
             contents: &to_bytes(&matcher::checksum_table()),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        let square_filter = matcher::reports_candidates(&patterns);
-        let words = table_words(batch, square_filter);
+        let candidates = matcher::reports_candidates(&patterns);
+        let mut words: Vec<_> = table_points(batch)
+            .iter()
+            .flat_map(fe_point_words)
+            .collect();
+        if candidates {
+            // One S(Q.x) per point, padded to the uniform table's stride of five vec4s.
+            for k in 0..batch as usize {
+                words.push(beta_sum(&words[20 * k..20 * k + 10]));
+            }
+            words.resize(words.len().next_multiple_of(20), 0);
+        }
         let table = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("table"),
             contents: &to_bytes(&words),
@@ -307,7 +317,7 @@ impl Search {
             entries: &entries,
         });
         let pipeline =
-            create_pipeline(device, &bind_group_layout, &patterns, batch, square_filter).await?;
+            create_pipeline(device, &bind_group_layout, &patterns, batch, candidates).await?;
 
         Ok(Self {
             device: device.clone(),
@@ -530,23 +540,23 @@ async fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     patterns: &Patterns,
     batch: u32,
-    square_filter: bool,
+    candidates: bool,
 ) -> Result<wgpu::ComputePipeline> {
-    // Each uniform entry is five vec4s. A correction uses one vec4.
-    let entries = if square_filter {
-        batch + batch.div_ceil(5)
+    let entries = if candidates {
+        batch + batch.div_ceil(20)
     } else {
         batch
     };
     let constants =
         format!("const BATCH: u32 = {batch}u;\nconst TABLE_ENTRIES: u32 = {entries}u;\n");
-    let slope_check = if square_filter {
+    // Checks using the workgroup queue must reach flush_checks in uniform control flow.
+    let filter = if candidates {
         ""
     } else {
-        "fn centre_tops(x: Fe) -> vec2<u32> { return vec2(0u); }
-         fn may_match_slope(a: Fe, centre: vec2<u32>, k: u32) -> bool { return true; }"
+        "fn centre_bias(x: Fe) -> vec3<u32> { return vec3(0u); }
+         fn may_match_square(sq: Fe, q: Fe, bias: vec3<u32>, k: u32) -> bool { return true; }"
     };
-    let (matcher, check) = if square_filter {
+    let (matcher, check) = if candidates {
         (matcher::wgsl_candidates(patterns), shader::CHECK_CANDIDATES)
     } else if matcher::queues_checks(patterns) {
         (matcher::wgsl(patterns), shader::CHECK_QUEUED)
@@ -560,7 +570,7 @@ async fn create_pipeline(
         shader::POINT,
         matcher.as_str(),
         shader::SEARCH,
-        slope_check,
+        filter,
         check,
     ]
     .join("\n");
@@ -691,7 +701,7 @@ fn centre(base: Scalar, batch: u32) -> Scalar {
 
 /// What a round adds to a centre: (2·batch − 1)·G to get to the next centre, then j·G for
 /// j = 1..batch − 1.
-fn table_words(batch: u32, square_filter: bool) -> Vec<u32> {
+fn table_points(batch: u32) -> Vec<PointWords> {
     let mut projective = Vec::with_capacity(batch as usize);
     projective.push(ProjectivePoint::mul_by_generator(&Scalar::from(u64::from(
         2 * batch - 1,
@@ -701,28 +711,12 @@ fn table_words(batch: u32, square_filter: bool) -> Vec<u32> {
         projective.push(point);
         point += ProjectivePoint::GENERATOR;
     }
-    let n = projective.len();
-    if square_filter {
-        // Same normalization pass for the endomorphism images. Their x
-        // coordinates supply the top words of beta*x without an extra dependency.
-        for i in 0..n {
-            projective.push(projective[i].endomorphism());
-        }
-    }
     let mut affine = vec![AffinePoint::IDENTITY; projective.len()];
     ProjectivePoint::batch_normalize(&projective, &mut affine);
-    let coords = |point: &AffinePoint| point_words(point).expect("j·G is not infinity for j < n");
-    let mut words: Vec<_> = affine[..n]
+    affine
         .iter()
-        .flat_map(|point| fe_point_words(&coords(point)))
-        .collect();
-    if square_filter {
-        for i in 0..n {
-            words.extend([coords(&affine[i])[7], coords(&affine[n + i])[7], 0, 0]);
-        }
-        words.resize(words.len().next_multiple_of(20), 0);
-    }
-    words
+        .map(|point| point_words(point).expect("j·G is not infinity for j < n"))
+        .collect()
 }
 
 /// x and y as 32 big-endian bytes each, or `None` for the point at infinity.
@@ -764,6 +758,33 @@ fn fe_point_words(point: &PointWords) -> [u32; 20] {
         }
     }
     packed
+}
+
+// The same rounded weights as fe_beta_top_words, applied to the packed x of Q.
+// Keeping them here avoids bringing the generator into the native and Web builds.
+const BETA_WEIGHTS: [u32; 20] = [
+    0x7ae96a2b, 0x2d456caf, 0xad95f01c, 0xbe038837, 0x7106e644, 0xdcc88f3d, 0x11e7ab0d, 0xf561a1a7,
+    0x3434e99c, 0x9d339e09, 0x73c125d4, 0x24ba897a, 0x512f5899, 0xeb132b82, 0x65704e5b, 0x09cb6147,
+    0x6c28ec7e, 0x1d8fcdbd, 0xf9b7b9e9, 0xf73d251b,
+];
+
+fn beta_sum(x: &[u32]) -> u32 {
+    BETA_WEIGHTS
+        .iter()
+        .enumerate()
+        .fold(0u32, |sum, (i, &weight)| {
+            let limb = (x[i / 2] >> (16 * (i % 2))) & 0xffff;
+            sum.wrapping_add(limb.wrapping_mul(weight))
+        })
+}
+
+#[test]
+fn beta_weights_match_shader() {
+    let bounds = fieldgen::sub2_bounds(&fieldgen::limb_bounds());
+    assert_eq!(
+        BETA_WEIGHTS.map(u64::from),
+        fieldgen::beta_top(&bounds).fractions
+    );
 }
 
 /// A one-shot channel whose receiving end is a future, to await wgpu's callbacks on any

@@ -11,6 +11,27 @@
 // All three estimates are bounded for the limbs of fe_sub2_raw. No carry is needed here.
 const CHECK_UNCARRIED_X = true;
 
+// fe_sub2_raw(sq, p, q) is sq + D - p - q in each limb, without carries.
+// Keep the high words and the beta projection of D - p for the whole round.
+fn centre_bias(p: Fe) -> vec3<u32> {
+    let offset = fe_sub2_raw(Fe(), p, Fe());
+    // fe_beta_top_words(a).x is S(a) - 1. Cancel both -1 terms here.
+    return vec3(offset[8], offset[9], fe_beta_top_words(offset).x + 2u);
+}
+
+// Form only the two high words of x until one of check's three intervals passes.
+fn may_match_square(sq: Fe, q: Fe, bias: vec3<u32>, k: u32) -> bool {
+    var high: Fe;
+    high[8] = sq[8] + bias.x - q[8];
+    high[9] = sq[9] + bias.y - q[9];
+    let top = fe_top_word(high);
+    let correction = table[BATCH + k / 20u][k % 20u / 4u][k % 4u];
+    let s = fe_beta_top_words(sq).x + bias.z - correction;
+    return may_match(top, 1u)
+        | may_match(s - 1u, BETA_TOP_WIDTHS.x)
+        | may_match(0u - top - s - BETA_TOP_WIDTHS.y, BETA_TOP_WIDTHS.y);
+}
+
 // One candidate stands for all three keys of x: its power is a set of bits, bit m for
 // BETA^m * x. (Recording the three apart, from three places in the code, made the UHD 770
 // lose most of the gain under Vulkan.)
@@ -37,18 +58,4 @@ fn flush_checks(local_index: u32, now: bool) {}
 // Threads without a lane can leave: there are no barriers here.
 fn leaves_early(has_lane: bool) -> bool {
     return !has_lane;
-}
-
-// Prefix filter from the columns of the square. Recheck every survivor with the original
-// reduced square and check_candidates.wgsl, including the CPU confirmation.
-fn centre_tops(x: Fe) -> vec2<u32> {
-    return vec2(fe_top_word(x), fe_beta_top_words_fine(x).x);
-}
-
-fn may_match_slope(a: Fe, centre: vec2<u32>, k: u32) -> bool {
-    let correction = centre + table[BATCH + k / 5u][k % 5u].xy;
-    let lo = fe_square_tops(a, correction);
-    return may_match(lo.x, SQUARE_WIDTHS.x)
-        | may_match(lo.y, SQUARE_WIDTHS.y)
-        | may_match(lo.z, SQUARE_WIDTHS.z);
 }

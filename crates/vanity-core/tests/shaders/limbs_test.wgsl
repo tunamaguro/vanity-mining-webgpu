@@ -145,18 +145,3 @@ fn test_beta_to_u256(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     store_result(i, fe_beta_to_u256(a[i]));
 }
-
-@compute @workgroup_size(64)
-fn test_square_tops(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if i >= arrayLength(&a) {
-        return;
-    }
-    let centre = vec2(fe_top_word(b[i]), fe_beta_top_words_fine(b[i]).x);
-    // High words of G.x and BETA * G.x.
-    let lo = fe_square_tops(a[i], centre + vec2(0x79be667eu, 0xbcace2e9u));
-    for (var j = 0u; j < 3u; j++) {
-        out[i * 8u + j] = lo[j];
-        out[i * 8u + 3u + j] = SQUARE_WIDTHS[j];
-    }
-}
